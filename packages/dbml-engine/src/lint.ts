@@ -26,6 +26,12 @@ export const LINT_RULES = [
   "column-description",
   "personal-data-class",
   "fk-on-delete",
+  "fk-nullable",
+  "fk-missing",
+  "date-as-text",
+  "secret-in-clear",
+  "unbounded-text",
+  "mixed-date-types",
 ] as const;
 
 export type LintRuleId = (typeof LINT_RULES)[number];
@@ -53,6 +59,12 @@ const PROFILE_LEVELS: Record<Exclude<LintProfile, "custom">, Record<LintRuleId, 
     "column-description": "off",
     "personal-data-class": "off",
     "fk-on-delete": "off",
+    "fk-nullable": "off",
+    "fk-missing": "off",
+    "date-as-text": "off",
+    "secret-in-clear": "off",
+    "unbounded-text": "off",
+    "mixed-date-types": "off",
   },
   standard: {
     "pk-required": "warning",
@@ -67,6 +79,12 @@ const PROFILE_LEVELS: Record<Exclude<LintProfile, "custom">, Record<LintRuleId, 
     "column-description": "off",
     "personal-data-class": "warning",
     "fk-on-delete": "off",
+    "fk-nullable": "warning",
+    "fk-missing": "info",
+    "date-as-text": "warning",
+    "secret-in-clear": "warning",
+    "unbounded-text": "info",
+    "mixed-date-types": "info",
   },
   strict: {
     "pk-required": "error",
@@ -81,6 +99,12 @@ const PROFILE_LEVELS: Record<Exclude<LintProfile, "custom">, Record<LintRuleId, 
     "column-description": "info",
     "personal-data-class": "error",
     "fk-on-delete": "info",
+    "fk-nullable": "warning",
+    "fk-missing": "info",
+    "date-as-text": "error",
+    "secret-in-clear": "error",
+    "unbounded-text": "warning",
+    "mixed-date-types": "warning",
   },
 };
 
@@ -290,6 +314,81 @@ const MONEY_NAME =
 const TIMESTAMP_COLUMNS = ["created_at", "updated_at"];
 const IGNORE_NOTE = /lint-ignore:[ \t]*([a-z0-9, \t:-]+)/gi;
 
+/** Text-ish types, for the rules that ask what a value is stored as. */
+const TEXT_TYPES = new Set([
+  "text",
+  "ntext",
+  "tinytext",
+  "mediumtext",
+  "longtext",
+  "clob",
+  "nclob",
+  "string",
+  "citext",
+  "varchar",
+  "nvarchar",
+  "varchar2",
+  "nvarchar2",
+  "character varying",
+  "char",
+  "nchar",
+  "bpchar",
+]);
+/** Types with no length at all — the `unbounded-text` rule's target. */
+const UNBOUNDED_TEXT_TYPES = new Set(["text", "ntext", "tinytext", "mediumtext", "longtext", "clob", "nclob", "string", "citext"]);
+const MAX_LENGTH_TEXT = /^(n?varchar2?|n?char|character varying)\s*\(\s*max\s*\)$/i;
+/** A column whose name says it holds a name, code or label: `text` is a poor choice for those. */
+const NAME_LIKE_COLUMN =
+  /(^|_)(name|code|label|token|slug|title|email|login|username|reference|ref|nom|libelle|identifiant|cle|key)(_|$)/i;
+/** A column whose name says it holds a date or time, whatever its type says. */
+const DATE_LIKE_COLUMN =
+  /(^|_)(date|time|timestamp|datetime|jour|debut|fin|start|end|created|updated|deleted|published|expires|expiry|birth|naissance|echeance|due)(_|$)/i;
+/** A column whose name says it holds a credential. */
+const SECRET_COLUMN =
+  /(^|_)(password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|client_?secret|credential|credentials|mot_de_passe|bearer)(_|$)/i;
+/** … unless its name says it is already hashed or encrypted. */
+const HASHED_SECRET_COLUMN =
+  /(^|_)(hash|hashed|digest|encrypted|cipher|ciphered|salt|sha\d*|bcrypt|argon\d*|scrypt|pbkdf\d*)(_|$)/i;
+
+/** The family a date/time type belongs to, or `null` for anything else. Two spellings of one family are not "mixed". */
+function dateFamily(type: string): string | null {
+  const base = baseType(type);
+  if (base === "date") return "date";
+  if (base === "time" || base === "timetz" || base === "time with time zone" || base === "time without time zone")
+    return "time";
+  if (base === "datetime" || base === "smalldatetime") return "datetime";
+  if (base === "datetime2") return "datetime2";
+  if (base === "datetimeoffset") return "datetimeoffset";
+  if (base === "timestamp" || base === "timestamp without time zone") return "timestamp";
+  if (base === "timestamptz" || base === "timestamp with time zone") return "timestamptz";
+  return null;
+}
+
+/** The single column a table's primary key is, whether declared on the field or as a one-column index. */
+function primaryKeyField(table: Table): Field | null {
+  const flagged = table.fields.filter((field) => field.pk);
+  if (flagged.length === 1) return flagged[0]!;
+  const index = table.indexes.find((candidate) => candidate.pk && candidate.fieldIds.length === 1);
+  return index ? (table.fields.find((field) => field.id === index.fieldIds[0]) ?? null) : null;
+}
+
+/** `customer_id` and `id_customer` both name `customer`; anything else is not an obvious foreign key. */
+function foreignKeyTargetName(fieldName: string): string | null {
+  const lower = fieldName.toLowerCase();
+  const match = /^(.+)_id$/.exec(lower) ?? /^id_(.+)$/.exec(lower);
+  return match?.[1] ? match[1] : null;
+}
+
+/** The spellings a table's name may take for a column named after it: `customers`, `customer`, `categories`, `category`. */
+function nameForms(name: string): string[] {
+  const lower = name.toLowerCase();
+  const forms = new Set([lower]);
+  if (lower.endsWith("ies")) forms.add(`${lower.slice(0, -3)}y`);
+  if (lower.endsWith("es")) forms.add(lower.slice(0, -2));
+  if (lower.endsWith("s")) forms.add(lower.slice(0, -1));
+  return [...forms];
+}
+
 /** Rules a table's own note excepts it from: `lint-ignore: pk-required, timestamps` (or `all`). */
 function rulesIgnoredByNote(table: Table): Set<string> {
   const ignored = new Set<string>();
@@ -395,30 +494,41 @@ export function lintProject(project: Project, settings: LintSettings = DEFAULT_L
     }
   }
 
-  for (const table of project.tables) {
+  const pushFinding = (
+    table: Table,
+    ruleId: LintRuleId,
+    message: string,
+    params: Record<string, string> = {},
+    extra: { field?: Field; fixable?: boolean } = {},
+  ) => {
+    const level = levels[ruleId];
+    if (level === "off") return;
     const ignoredInNote = rulesIgnoredByNote(table);
+    if (ignoredInNote.has(ruleId) || ignoredInNote.has("all")) return;
+    if (ignoredInSettings.has(`${ruleId}:${table.id}`)) return;
+    findings.push({
+      ruleId,
+      severity: level,
+      tableId: table.id,
+      tableName: table.name,
+      fieldId: extra.field?.id,
+      fieldName: extra.field?.name,
+      message,
+      params: { table: table.name, ...(extra.field ? { column: extra.field.name } : {}), ...params },
+      fixable: extra.fixable ?? false,
+    });
+  };
+
+  // Columns that already carry a relation: the `fk-missing` rule only looks at the others.
+  const refsFromField = new Set(project.refs.map((ref) => `${ref.from.tableId}.${ref.from.fieldId}`));
+
+  for (const table of project.tables) {
     const report = (
       ruleId: LintRuleId,
       message: string,
       params: Record<string, string> = {},
       extra: { field?: Field; fixable?: boolean } = {},
-    ) => {
-      const level = levels[ruleId];
-      if (level === "off") return;
-      if (ignoredInNote.has(ruleId) || ignoredInNote.has("all")) return;
-      if (ignoredInSettings.has(`${ruleId}:${table.id}`)) return;
-      findings.push({
-        ruleId,
-        severity: level,
-        tableId: table.id,
-        tableName: table.name,
-        fieldId: extra.field?.id,
-        fieldName: extra.field?.name,
-        message,
-        params: { table: table.name, ...(extra.field ? { column: extra.field.name } : {}), ...params },
-        fixable: extra.fixable ?? false,
-      });
-    };
+    ) => pushFinding(table, ruleId, message, params, extra);
 
     if (!hasPrimaryKey(table)) {
       report("pk-required", `Table "${table.name}" has no primary key`, {}, { fixable: !hasColumn(table, "id") });
@@ -482,6 +592,49 @@ export function lintProject(project: Project, settings: LintSettings = DEFAULT_L
           { field },
         );
       }
+
+      // A foreign key nobody can leave empty is a modelling decision; one that can be NULL usually is not.
+      if (foreignKeysByTable.get(table.id)?.has(field.id) && !field.notNull && !field.pk) {
+        report(
+          "fk-nullable",
+          `Foreign key "${table.name}.${field.name}" is nullable`,
+          {},
+          { field },
+        );
+      }
+
+      // The name says "date" but the type stores text: sorting, ranges and validation all suffer.
+      if (TEXT_TYPES.has(type) && DATE_LIKE_COLUMN.test(field.name)) {
+        report(
+          "date-as-text",
+          `"${table.name}.${field.name}" looks like a date but is stored as ${field.type}`,
+          { type: field.type },
+          { field },
+        );
+      }
+
+      // A credential column that is neither hashed nor encrypted stores the secret in clear.
+      if (TEXT_TYPES.has(type) && SECRET_COLUMN.test(field.name) && !HASHED_SECRET_COLUMN.test(field.name)) {
+        report(
+          "secret-in-clear",
+          `"${table.name}.${field.name}" looks like a credential stored in clear`,
+          { type: field.type },
+          { field },
+        );
+      }
+
+      // A name, code or label in an unbounded text column: no length to enforce, no index that stays small.
+      if (
+        NAME_LIKE_COLUMN.test(field.name) &&
+        (UNBOUNDED_TEXT_TYPES.has(type) || MAX_LENGTH_TEXT.test(field.type.trim()))
+      ) {
+        report(
+          "unbounded-text",
+          `"${table.name}.${field.name}" is ${field.type} without a bounded length`,
+          { type: field.type },
+          { field },
+        );
+      }
     }
 
     const missingTimestamps = TIMESTAMP_COLUMNS.filter((name) => !hasColumn(table, name));
@@ -530,9 +683,63 @@ export function lintProject(project: Project, settings: LintSettings = DEFAULT_L
       ...customRuleFindings(
         table,
         customRules,
-        (key) => ignoredInNote.has(key) || ignoredInNote.has("all") || ignoredInSettings.has(`${key}:${table.id}`),
+        (key) =>
+          rulesIgnoredByNote(table).has(key) ||
+          rulesIgnoredByNote(table).has("all") ||
+          ignoredInSettings.has(`${key}:${table.id}`),
       ),
     );
+  }
+
+  // A project that spells its dates two ways makes every comparison and every report a guess.
+  if (levels["mixed-date-types"] !== "off") {
+    const dated = project.tables.flatMap((table) =>
+      table.fields.flatMap((field) => {
+        const family = dateFamily(field.type);
+        return family ? [{ table, field, family }] : [];
+      }),
+    );
+    if (dated.length > 1) {
+      const counts = new Map<string, number>();
+      for (const { family } of dated) counts.set(family, (counts.get(family) ?? 0) + 1);
+      if (counts.size > 1) {
+        const [most] = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+        for (const { table, field, family } of dated) {
+          if (family === most![0]) continue;
+          pushFinding(
+            table,
+            "mixed-date-types",
+            `"${table.name}.${field.name}" uses ${field.type} while the project mostly uses ${most![0]}`,
+            { type: field.type, family, most: most![0] },
+            { field },
+          );
+        }
+      }
+    }
+  }
+
+  // A column named like a foreign key, with no relation: the most common way a schema silently loses a join.
+  if (levels["fk-missing"] !== "off") {
+    for (const table of project.tables) {
+      for (const field of table.fields) {
+        if (field.pk || refsFromField.has(`${table.id}.${field.id}`)) continue;
+        const targetName = foreignKeyTargetName(field.name);
+        if (!targetName) continue;
+        const forms = new Set(nameForms(targetName));
+        const candidates = project.tables.filter((candidate) => nameForms(candidate.name).some((form) => forms.has(form)));
+        if (candidates.length !== 1) continue;
+        const target = candidates[0]!;
+        const key = primaryKeyField(target);
+        if (!key) continue;
+        pushFinding(
+          table,
+          "fk-missing",
+          `"${table.name}.${field.name}" looks like a foreign key to ${target.name}, but no relation says so`,
+          { targetTable: target.name, targetColumn: key.name, targetTableId: target.id, targetFieldId: key.id },
+          { field, fixable: true },
+        );
+      }
+    }
   }
 
   return findings.sort(
@@ -558,13 +765,34 @@ export function summarizeLint(findings: LintFinding[]): LintSummary {
 
 /**
  * The project with one finding settled, or `null` when the finding has no
- * safe fix (or no longer applies). Only the two changes that need no
- * decision: an `id` key on a table that has neither a key nor an `id`
- * column, and a plain index on a foreign-key column.
+ * safe fix (or no longer applies). Only the changes that need no decision:
+ * an `id` key on a table that has neither a key nor an `id` column, a plain
+ * index on a foreign-key column, and the relation a `*_id` column with no
+ * `Ref` obviously carries.
  */
 export function applyLintFix(project: Project, finding: LintFinding, newId: () => string): Project | null {
   const table = project.tables.find((t) => t.id === finding.tableId);
   if (!table) return null;
+
+  if (finding.ruleId === "fk-missing") {
+    const field = table.fields.find((f) => f.id === finding.fieldId);
+    const target = project.tables.find((t) => t.id === finding.params.targetTableId);
+    const targetField = target?.fields.find((f) => f.id === finding.params.targetFieldId);
+    if (!field || !target || !targetField) return null;
+    if (project.refs.some((ref) => ref.from.tableId === table.id && ref.from.fieldId === field.id)) return null;
+    return {
+      ...project,
+      refs: [
+        ...project.refs,
+        {
+          id: newId(),
+          from: { tableId: table.id, fieldId: field.id },
+          to: { tableId: target.id, fieldId: targetField.id },
+          cardinality: "one-to-many",
+        },
+      ],
+    };
+  }
 
   let fixed: Table;
   if (finding.ruleId === "pk-required") {

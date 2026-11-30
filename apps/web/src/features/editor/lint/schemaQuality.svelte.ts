@@ -7,7 +7,7 @@ import {
   type LintSettings,
   type ValidationIssue,
 } from "@nebuladb/dbml-engine";
-import { getTablesMap, type Project, type TableSeedSummary } from "@nebuladb/shared";
+import { getRefsMap, getTablesMap, type Project, type TableSeedSummary } from "@nebuladb/shared";
 import { toast } from "@/components/ui/toast.svelte";
 import type { SchemaFinding } from "@/features/editor/dbml/lint";
 import { i18n } from "@/i18n/i18n.svelte";
@@ -143,13 +143,23 @@ export class SchemaQuality {
   /** `edit` on the project, and no lock that binds this user on the table — notes and fixes are schema edits. */
   canEditTable = (tableId: string): boolean => this.input.canWrite() && !this.input.frozenTableIds().has(tableId);
 
-  /** Applies one of the linter's two safe fixes — one change to the document, so one undo step. */
+  /** Applies one of the linter's safe fixes — one change to the document, so one undo step. */
   fix = (finding: LintFinding): void => {
     const project = this.input.project();
     const doc = this.input.writeDoc();
     if (!project || !doc) return;
-    const fixed = applyLintFix(project, finding, generateId)?.tables.find((table) => table.id === finding.tableId);
-    if (fixed) getTablesMap(doc).set(fixed.id, fixed);
+    const fixed = applyLintFix(project, finding, generateId);
+    if (!fixed) return;
+    const changedTable = fixed.tables.find((table) => table.id === finding.tableId);
+    const originalTable = project.tables.find((table) => table.id === finding.tableId);
+    doc.transact(() => {
+      if (changedTable && changedTable !== originalTable) getTablesMap(doc).set(changedTable.id, changedTable);
+      // `fk-missing` adds a relation, not a column: the table is untouched, the refs map is not.
+      const refs = getRefsMap(doc);
+      for (const ref of fixed.refs) {
+        if (!project.refs.some((existing) => existing.id === ref.id)) refs.set(ref.id, ref);
+      }
+    });
   };
 
   saveTableNote = (tableId: string, note: string | undefined): void => {
