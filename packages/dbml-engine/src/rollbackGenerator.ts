@@ -2,13 +2,22 @@ import type { MigrationResolutionMap } from "@nebuladb/shared";
 import { chosenRenames, renameColumnStatement } from "./renameDetection.js";
 import type { MigrationDiff, MigrationFieldChange, MigrationTableChange } from "./migrationDiff.js";
 import {
+  addColumnStatements,
+  defaultIndexName,
+  dropColumnStatements,
+  dropForeignKeyStatement,
+  dropIndexStatement,
+  dropUniqueStatement,
   fkFallbackName,
-  formatColumnDef,
+  generateCreateIndex,
   generateCreateTable,
   generateDropTable,
+  indexColumnNames,
+  keptTableNames,
+  modifyColumnStatements,
+  newlyUniqueColumns,
   q,
   refActionClause,
-  sqlDefaultLiteral,
   type MigrationDialect,
 } from "./migrationGenerator.js";
 
@@ -46,31 +55,47 @@ export function generateRollbackSql(
   // Not SQL: only whole collections are put back; what a change did inside one is not undone.
   if (dialect === "mongodb" || dialect === "redis") return nonSqlRollback(diff, dialect, resolutions);
 
-  // No transaction around DDL in BigQuery or ClickHouse.
+  // No transaction around DDL in BigQuery or ClickHouse; Oracle's commits on its own and takes no BEGIN.
   const transactional = dialect !== "bigquery" && dialect !== "clickhouse";
   if (dialect === "postgres") statements.push("BEGIN;");
   else if (dialect === "mysql") statements.push("START TRANSACTION;");
-  else if (transactional) statements.push("BEGIN TRANSACTION;");
+  else if (transactional && dialect !== "oracle") statements.push("BEGIN TRANSACTION;");
 
-  // 1. Tables that were added by the forward migration -> drop them back out.
+  // Secondary indexes: BigQuery and ClickHouse have none.
+  const indexed = dialect !== "bigquery" && dialect !== "clickhouse";
+  const renames = chosenRenames(diff, resolutions);
+  const modified = diff.tables.filter((t) => t.status === "modified");
+
+  // 1. The keys the forward migration added, before the columns and tables they hold on to.
+  for (const ref of diff.refs.filter((r) => r.status === "added")) {
+    const statement = dropForeignKeyStatement(ref, dialect);
+    if (statement) statements.push(statement);
+  }
+
+  // 2. The indexes and unique constraints it added, while their columns are still there.
+  for (const table of modified) statements.push(...dropAddedIndexes(table, dialect, indexed));
+
+  // 3. Tables that were added by the forward migration -> drop them back out.
   for (const table of diff.tables.filter((t) => t.status === "added" && t.after)) {
     statements.push(generateDropTable(table.name, dialect));
   }
 
-  // 2. Tables that were dropped -> recreate the structure; the data is gone.
+  // 4. Tables that were dropped -> recreate the structure; the data is gone.
+  const keptTables = keptTableNames(diff, resolutions);
   for (const table of diff.tables.filter((t) => t.status === "dropped" && t.before)) {
-    const resKey = `table:${table.name.toLowerCase()}`;
-    if (resolutions[resKey]?.strategy === "KEEP_IN_DB") {
-      // The forward migration skipped this drop (the table is still there) — nothing to roll back.
-      continue;
-    }
+    // The forward migration skipped this drop (the table is still there) — nothing to roll back.
+    if (keptTables.has(table.name.toLowerCase())) continue;
     statements.push(generateCreateTable(table.before!, dialect));
+    for (const idx of indexed ? table.before!.indexes.filter((i) => !i.pk) : []) {
+      const columns = indexColumnNames(table.before!, idx);
+      const idxName = idx.name || defaultIndexName(table.name, columns, dialect);
+      statements.push(generateCreateIndex(table.name, columns, idxName, dialect, { unique: idx.unique }));
+    }
     irreversible.push(`Table "${table.name}" is recreated empty — its data was dropped and cannot be restored.`);
   }
 
-  // 3. Modified tables: fields and indexes, each inverted individually.
-  const renames = chosenRenames(diff, resolutions);
-  for (const table of diff.tables.filter((t) => t.status === "modified")) {
+  // 5. Modified tables: fields one by one, then the indexes the forward migration dropped.
+  for (const table of modified) {
     // A rename is undone by renaming back; the column kept its data, so nothing is flagged as lost.
     const renamed = renames.get(table.name.toLowerCase()) ?? [];
     for (const { from, to } of renamed) statements.push(renameColumnStatement(table.name, to, from, dialect));
@@ -81,53 +106,40 @@ export function generateRollbackSql(
       if (skip.has(`${field.status}:${field.name.toLowerCase()}`)) continue;
       statements.push(...invertFieldChange(table, field, dialect, resolutions, irreversible));
     }
-
-    // Indexes the forward migration added -> drop them.
-    for (const idx of table.addedIndexes) {
-      const idxName = idx.name || `idx_${table.name}_${idx.fieldIds.join("_")}`;
-      if (dialect === "mysql") statements.push(`DROP INDEX ${q(idxName, dialect)} ON ${q(table.name, dialect)};`);
-      else statements.push(`DROP INDEX IF EXISTS ${q(idxName, dialect)};`);
-    }
-
-    // Indexes the forward migration dropped -> recreate them from the pre-migration definition.
-    for (const idx of table.droppedIndexes) {
-      const sourceTable = table.before!;
-      const colNames = idx.fieldIds
-        .map((id) => sourceTable.fields.find((f) => f.id === id)?.name ?? id)
-        .map((n) => q(n, dialect))
-        .join(", ");
-      const idxName =
-        idx.name ||
-        `idx_${table.name}_${idx.fieldIds.map((id) => sourceTable.fields.find((f) => f.id === id)?.name ?? id).join("_")}`;
-      const unique = idx.unique ? "UNIQUE " : "";
-      statements.push(
-        `CREATE ${unique}INDEX IF NOT EXISTS ${q(idxName, dialect)} ON ${q(table.name, dialect)} (${colNames});`,
-      );
+    for (const idx of indexed ? table.droppedIndexes : []) {
+      const columns = indexColumnNames(table.before!, idx);
+      const idxName = idx.name || defaultIndexName(table.name, columns, dialect);
+      statements.push(generateCreateIndex(table.name, columns, idxName, dialect, { unique: idx.unique }));
     }
   }
 
-  // 4. Refs added by the forward migration -> drop the constraint.
-  for (const ref of diff.refs.filter((r) => r.status === "added")) {
-    // Shares `fkFallbackName` with `migrationGenerator.ts` — must match the name that
-    // created this constraint, or the rollback's DROP/ADD CONSTRAINT targets one that never existed.
-    const fkName = ref.name || fkFallbackName(ref.fromTable, ref.fromField, ref.toTable);
-    if (dialect === "postgres" || dialect === "bigquery")
-      statements.push(`ALTER TABLE ${q(ref.fromTable, dialect)} DROP CONSTRAINT IF EXISTS ${q(fkName, dialect)};`);
-    else if (dialect === "mysql")
-      statements.push(`ALTER TABLE ${q(ref.fromTable, dialect)} DROP FOREIGN KEY ${q(fkName, dialect)};`);
-  }
-
-  // 5. Refs dropped by the forward migration -> recreate them.
+  // 6. Refs dropped by the forward migration -> recreate them, once everything they need is back.
   for (const ref of diff.refs.filter((r) => r.status === "dropped")) {
-    // Shares `fkFallbackName` with `migrationGenerator.ts` — must match the name that
-    // created this constraint, or the rollback's DROP/ADD CONSTRAINT targets one that never existed.
+    if (keptTables.has(ref.fromTable.toLowerCase())) continue; // never dropped
+    if (dialect === "sqlite" || dialect === "clickhouse") continue;
+    // Shares `fkFallbackName` with `migrationGenerator.ts` — must match the name the schema was deployed under.
     const fkName = ref.name || fkFallbackName(ref.fromTable, ref.fromField, ref.toTable);
-    const stmt = `ALTER TABLE ${q(ref.fromTable, dialect)} ADD CONSTRAINT ${q(fkName, dialect)} FOREIGN KEY (${q(ref.fromField, dialect)}) REFERENCES ${q(ref.toTable, dialect)} (${q(ref.toField, dialect)})${refActionClause(ref.before, dialect)}${dialect === "bigquery" ? " NOT ENFORCED" : ""};`;
-    if (dialect === "postgres" || dialect === "mysql" || dialect === "bigquery") statements.push(stmt);
+    statements.push(
+      `ALTER TABLE ${q(ref.fromTable, dialect)} ADD CONSTRAINT ${q(fkName, dialect)} FOREIGN KEY (${q(ref.fromField, dialect)}) REFERENCES ${q(ref.toTable, dialect)} (${q(ref.toField, dialect)})${refActionClause(ref.before, dialect)}${dialect === "bigquery" ? " NOT ENFORCED" : ""};`,
+    );
   }
 
   if (transactional) statements.push("COMMIT;");
   return { sql: statements.join("\n\n"), irreversible };
+}
+
+function dropAddedIndexes(table: MigrationTableChange, dialect: MigrationDialect, indexed: boolean): string[] {
+  const statements = (indexed ? table.addedIndexes : []).map((idx) => {
+    const name = idx.name || defaultIndexName(table.name, indexColumnNames(table.after!, idx), dialect);
+    return dropIndexStatement(table.name, name, dialect);
+  });
+  // SQLite cannot drop a column its unique index still covers (see `addColumnStatements`).
+  const added = table.fields.filter((f) => f.status === "added" && f.after?.unique && !f.after.pk).map((f) => f.name);
+  for (const column of [...newlyUniqueColumns(table), ...(dialect === "sqlite" ? added : [])]) {
+    const statement = dropUniqueStatement(table.name, column, dialect);
+    if (statement) statements.push(statement);
+  }
+  return statements;
 }
 
 /** The rollback of a MongoDB or Redis deployment: collections added are dropped, collections dropped come back empty. */
@@ -172,9 +184,7 @@ function invertFieldChange(
 
   if (fieldChange.status === "added") {
     if (resolution?.strategy === "KEEP_IN_DB") return []; // forward migration skipped adding it — nothing to undo
-    if (dialect === "postgres")
-      return [`ALTER TABLE ${q(tableName, dialect)} DROP COLUMN IF EXISTS ${q(colName, dialect)};`];
-    return [`ALTER TABLE ${q(tableName, dialect)} DROP COLUMN ${q(colName, dialect)};`];
+    return dropColumnStatements(tableName, colName, dialect, undefined);
   }
 
   if (fieldChange.status === "dropped" && fieldChange.before) {
@@ -182,11 +192,10 @@ function invertFieldChange(
     irreversible.push(
       `Column "${tableName}.${colName}" is recreated empty — its data was dropped and cannot be restored.`,
     );
-    return [`ALTER TABLE ${q(tableName, dialect)} ADD COLUMN ${formatColumnDef(fieldChange.before, dialect)};`];
+    return addColumnStatements(tableName, colName, fieldChange.before, dialect, {}, undefined);
   }
 
   if (fieldChange.status === "modified" && fieldChange.before && fieldChange.after) {
-    const stmts: string[] = [];
     const before = fieldChange.before;
 
     // Resolution-driven data mutations happened against real rows this
@@ -202,39 +211,18 @@ function invertFieldChange(
       );
     }
 
-    if (fieldChange.typeChanged) {
-      if (dialect === "postgres") {
-        stmts.push(
-          `ALTER TABLE ${q(tableName, dialect)} ALTER COLUMN ${q(colName, dialect)} TYPE ${before.type} USING ${q(colName, dialect)}::${before.type};`,
-        );
-      } else if (dialect === "mysql") {
-        stmts.push(`ALTER TABLE ${q(tableName, dialect)} MODIFY COLUMN ${formatColumnDef(before, dialect)};`);
-      } else {
-        stmts.push(`-- SQLite type reverted for ${q(tableName, dialect)}.${q(colName, dialect)} -> ${before.type}`);
-      }
-    }
-
-    if (fieldChange.notNullChanged && dialect === "postgres") {
-      stmts.push(
-        before.notNull
-          ? `ALTER TABLE ${q(tableName, dialect)} ALTER COLUMN ${q(colName, dialect)} SET NOT NULL;`
-          : `ALTER TABLE ${q(tableName, dialect)} ALTER COLUMN ${q(colName, dialect)} DROP NOT NULL;`,
-      );
-    }
-
-    if (fieldChange.defaultChanged && dialect === "postgres") {
-      const defVal = sqlDefaultLiteral(
-        before,
-        (d) => (d.startsWith("'") || d.startsWith("(") || !Number.isNaN(Number(d)) ? d : `'${d.replace(/'/g, "''")}'`),
-        dialect,
-      );
-      if (defVal !== null) {
-        stmts.push(`ALTER TABLE ${q(tableName, dialect)} ALTER COLUMN ${q(colName, dialect)} SET DEFAULT ${defVal};`);
-      } else {
-        stmts.push(`ALTER TABLE ${q(tableName, dialect)} ALTER COLUMN ${q(colName, dialect)} DROP DEFAULT;`);
-      }
-    }
-
+    // BigQuery only widens a type, so there is no way back to the narrower one.
+    const narrowing = dialect === "bigquery" && fieldChange.typeChanged;
+    const stmts = modifyColumnStatements(
+      tableName,
+      narrowing ? { ...fieldChange, typeChanged: false } : fieldChange,
+      before,
+      dialect,
+      {},
+      undefined,
+    );
+    if (narrowing)
+      stmts.unshift(`-- BigQuery cannot revert the type of ${q(tableName, dialect)}.${q(colName, dialect)}`);
     return stmts;
   }
 

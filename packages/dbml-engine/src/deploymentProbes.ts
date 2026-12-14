@@ -139,6 +139,12 @@ function probesForModifiedTable(table: MigrationTableChange, dialect: MigrationD
   for (const index of table.addedIndexes) {
     if (!index.unique && !index.pk) continue;
     const columns = fieldNames(table.after, index.fieldIds);
+    // A column the plan adds cannot be queried yet. Empty, it collides with nothing — except on SQL Server and Oracle,
+    // where NULLs can: left in there, to be reported as unmeasured.
+    const unborn = table.fields.filter((f) => f.status === "added" && columns.includes(f.name));
+    if (unborn.length > 0 && unborn.every((f) => f.after?.default === undefined)) {
+      if (dialect !== "mssql" && dialect !== "oracle") continue;
+    }
     probes.push({
       type: "UNIQUE_VIOLATION",
       tableName: table.name,

@@ -19,6 +19,18 @@ has a dated entry for. Version 1.0.0 is the first release under the NebulaDB nam
 
 ## [Unreleased]
 
+### Fixed — deployments and rollbacks
+
+- A link added on a new column is no longer checked for orphan rows before the column exists.
+- Dropping a table that carries a foreign key, or one that another dropped table points at, no longer fails.
+- Indexes are dropped before their columns, and an unnamed index is dropped under the name it was created with.
+- An existing column made unique gets its constraint, before the foreign keys that need it.
+- MySQL applies a change of nullability or default alone; SQL Server applies a change of default, and drops or
+  retypes a column that has a default; PostgreSQL applies NOT NULL along with a type change; SQLite adds a unique
+  column.
+- Rollbacks remove the added foreign keys and indexes before the columns and tables they hold, write `ADD` /
+  `DROP INDEX` as the engine takes them, and no longer start with `BEGIN TRANSACTION` on Oracle.
+
 ### Fixed — exports and the MCP setup
 
 - Canvas exports (PNG, SVG, PDF): the dialog no longer loops (`effect_update_depth_exceeded`); the diagram is

@@ -419,6 +419,40 @@ export function generateCreateIndex(
   return `CREATE ${unique}INDEX ${ifNotExists}${q(name, dialect)} ON ${table} (${cols});`;
 }
 
+/** The names of an index's columns, as `table` declares them. */
+export function indexColumnNames(table: Table, index: { fieldIds: string[] }): string[] {
+  return index.fieldIds.map((id) => table.fields.find((f) => f.id === id)?.name ?? id);
+}
+
+export function dropIndexStatement(table: string, name: string, dialect: MigrationDialect): string {
+  if (dialect === "mysql" || dialect === "mssql") return `DROP INDEX ${q(name, dialect)} ON ${q(table, dialect)};`;
+  if (dialect === "oracle") return `DROP INDEX ${q(name, dialect)};`;
+  return `DROP INDEX IF EXISTS ${q(name, dialect)};`;
+}
+
+/** The columns of a table that already existed and are now to be unique. A new column says it in its definition. */
+export function newlyUniqueColumns(change: MigrationDiff["tables"][number]): string[] {
+  return change.fields.filter((f) => f.status === "modified" && f.uniqueChanged && f.after?.unique).map((f) => f.name);
+}
+
+const uniqueName = (table: string, column: string, dialect: MigrationDialect) =>
+  defaultIndexName(table, [column], dialect).replace(/^idx_/, "uq_");
+
+export function addUniqueStatement(table: string, column: string, dialect: MigrationDialect): string | null {
+  if (FLAT_SQL_DIALECTS.has(dialect)) return null;
+  const name = uniqueName(table, column, dialect);
+  // SQLite adds no constraint to an existing table; a unique index does the same work.
+  if (dialect === "sqlite") return generateCreateIndex(table, [column], name, dialect, { unique: true });
+  return `ALTER TABLE ${q(table, dialect)} ADD CONSTRAINT ${q(name, dialect)} UNIQUE (${q(column, dialect)});`;
+}
+
+export function dropUniqueStatement(table: string, column: string, dialect: MigrationDialect): string | null {
+  if (FLAT_SQL_DIALECTS.has(dialect)) return null;
+  const name = uniqueName(table, column, dialect);
+  if (dialect === "sqlite" || dialect === "mysql") return dropIndexStatement(table, name, dialect);
+  return `ALTER TABLE ${q(table, dialect)} DROP CONSTRAINT ${q(name, dialect)};`;
+}
+
 export function generateDropTable(tableName: string, dialect: MigrationDialect): string {
   if (dialect === "mongodb") return JSON.stringify({ drop: tableName });
   if (dialect === "redis") return `-- Redis stores keys, not tables: ${tableName} is not dropped`;
@@ -435,15 +469,39 @@ function alterDefaultLiteral(raw: string, dialect: MigrationDialect): string {
   return d.startsWith("'") || d.startsWith("(") || !Number.isNaN(Number(d)) ? d : quoteSqlString(d, dialect);
 }
 
-function dropColumnStatements(table: string, col: string, dialect: MigrationDialect, resolution: Resolution): string[] {
+export function dropColumnStatements(
+  table: string,
+  col: string,
+  dialect: MigrationDialect,
+  resolution: Resolution,
+): string[] {
   if (resolution?.strategy === "KEEP_IN_DB") {
     return [`-- Kept column ${q(table, dialect)}.${q(col, dialect)} per resolution choice`];
   }
   const ifExists = dialect === "postgres" || dialect === "mssql" ? "IF EXISTS " : "";
-  return [`ALTER TABLE ${q(table, dialect)} DROP COLUMN ${ifExists}${q(col, dialect)};`];
+  const drop = `ALTER TABLE ${q(table, dialect)} DROP COLUMN ${ifExists}${q(col, dialect)};`;
+  // One statement with the drop: the drivers run each on its own, and the variable must not outlive it.
+  return [dialect === "mssql" ? `${mssqlReleaseColumn(table, col, ["default", "unique"])}\n${drop}` : drop];
 }
 
-function addColumnStatements(
+/**
+ * SQL Server names a column's DEFAULT and UNIQUE constraints itself, and refuses to drop or retype the column while
+ * they are there: their names are looked up as the script runs. No semicolon inside, the drivers split on them.
+ */
+function mssqlReleaseColumn(table: string, col: string, kinds: ("default" | "unique")[]): string {
+  const object = quoteSqlString(q(table, "mssql"), "mssql");
+  const column = quoteSqlString(col, "mssql");
+  const found = {
+    default: `SELECT name FROM sys.default_constraints WHERE parent_object_id = OBJECT_ID(${object}) AND parent_column_id = COLUMNPROPERTY(OBJECT_ID(${object}), ${column}, 'ColumnId')`,
+    unique: `SELECT k.name FROM sys.key_constraints k JOIN sys.index_columns i ON i.object_id = k.parent_object_id AND i.index_id = k.unique_index_id WHERE k.type = 'UQ' AND k.parent_object_id = OBJECT_ID(${object}) AND i.column_id = COLUMNPROPERTY(OBJECT_ID(${object}), ${column}, 'ColumnId')`,
+  };
+  // Named after the column: two of them in one hand-run batch must not collide.
+  const variable = `@drop_${`${table}_${col}`.replace(/[^A-Za-z0-9_]/g, "_")}_${kinds.join("_")}`.slice(0, 120);
+  const prefix = quoteSqlString(`ALTER TABLE ${q(table, "mssql")} DROP CONSTRAINT `, "mssql");
+  return `DECLARE ${variable} nvarchar(max) = (SELECT STRING_AGG(${prefix} + QUOTENAME(c.name), N' ') FROM (${kinds.map((k) => found[k]).join(" UNION ALL ")}) c)\nEXEC(${variable})`;
+}
+
+export function addColumnStatements(
   table: string,
   col: string,
   after: Field,
@@ -460,6 +518,14 @@ function addColumnStatements(
     // A value typed into the resolution dialog: no DBML kind, so it's guessed like before.
     fieldToAdd.default = resolution.value;
     delete fieldToAdd.defaultKind;
+  }
+  // SQLite refuses to add a UNIQUE column: the column, then its unique index.
+  if (dialect === "sqlite" && fieldToAdd.unique && !fieldToAdd.pk) {
+    const plain = { ...fieldToAdd, unique: false };
+    return [
+      ...addColumnStatements(table, col, plain, dialect, resolutions, undefined),
+      addUniqueStatement(table, col, dialect)!,
+    ];
   }
   const colDef = formatColumnDef(fieldToAdd, dialect, effectiveType(after, dialect, table, resolutions));
   if (dialect === "mssql") return [`ALTER TABLE ${q(table, dialect)} ADD ${colDef};`];
@@ -512,8 +578,6 @@ function typeChangeStatement(
   switch (dialect) {
     case "postgres":
       return `ALTER TABLE ${t} ALTER COLUMN ${c} TYPE ${targetType} USING ${c}::${targetType};`;
-    case "mysql":
-      return `ALTER TABLE ${t} MODIFY COLUMN ${formatColumnDef(after, dialect, targetType)};`;
     case "mssql":
       return `ALTER TABLE ${t} ALTER COLUMN ${c} ${targetType}${after.notNull ? " NOT NULL" : ""};`;
     case "oracle":
@@ -574,8 +638,8 @@ function defaultChangeStatement(
       ? `ALTER TABLE ${t} ALTER COLUMN ${c} SET DEFAULT ${literal};`
       : `ALTER TABLE ${t} ALTER COLUMN ${c} DROP DEFAULT;`;
   }
-  if (dialect === "oracle" && literal !== null) {
-    return `ALTER TABLE ${t} MODIFY (${c} DEFAULT ${literal});`;
+  if (dialect === "oracle") {
+    return `ALTER TABLE ${t} MODIFY (${c} DEFAULT ${literal ?? "NULL"});`;
   }
   if (dialect === "clickhouse") {
     return literal !== null
@@ -585,7 +649,7 @@ function defaultChangeStatement(
   return undefined;
 }
 
-function modifyColumnStatements(
+export function modifyColumnStatements(
   table: string,
   fieldChange: MigrationFieldChange,
   after: Field,
@@ -596,15 +660,33 @@ function modifyColumnStatements(
   const col = fieldChange.name;
   const stmts = dataFixStatements(table, col, dialect, resolution);
   const targetType = effectiveType(after, dialect, table, resolutions);
+  const { typeChanged, notNullChanged, defaultChanged } = fieldChange;
 
-  if (fieldChange.typeChanged) {
-    stmts.push(typeChangeStatement(table, col, after, targetType, dialect));
+  if (dialect === "mysql") {
+    // One MODIFY restates the whole column, whatever changed. Without its keys: those it has already.
+    if (typeChanged || notNullChanged || defaultChanged) {
+      const column = formatColumnDef({ ...after, pk: false, unique: false }, dialect, targetType, { identity: true });
+      stmts.push(`ALTER TABLE ${q(table, dialect)} MODIFY COLUMN ${column};`);
+    }
+    return stmts;
   }
-  if (fieldChange.notNullChanged && dialect !== "mysql" && !fieldChange.typeChanged) {
+
+  // SQL Server: the default is a constraint of its own, in the way of a new type, and replaced rather than altered.
+  const redefault = dialect === "mssql" && (typeChanged || defaultChanged);
+  if (redefault) stmts.push(`${mssqlReleaseColumn(table, col, ["default"])};`);
+  if (typeChanged) stmts.push(typeChangeStatement(table, col, after, targetType, dialect));
+  // SQL Server and ClickHouse state nullability along with the type; the others need their own statement.
+  if (notNullChanged && !(typeChanged && (dialect === "mssql" || dialect === "clickhouse"))) {
     const stmt = nullabilityChangeStatement(table, col, after, targetType, dialect);
     if (stmt) stmts.push(stmt);
   }
-  if (fieldChange.defaultChanged && dialect !== "mysql") {
+  if (redefault) {
+    const literal = sqlDefaultLiteral(after, (d) => alterDefaultLiteral(d, dialect), dialect);
+    if (literal !== null) {
+      const value = translateDefaultExpression(literal, dialect, after.type || "text");
+      stmts.push(`ALTER TABLE ${q(table, dialect)} ADD DEFAULT ${value} FOR ${q(col, dialect)};`);
+    }
+  } else if (defaultChanged) {
     const stmt = defaultChangeStatement(table, col, after, dialect);
     if (stmt) stmts.push(stmt);
   }
@@ -656,6 +738,16 @@ function nonSqlMigration(
   return null;
 }
 
+/** The dropped tables (lower-case names) the answers keep in the database after all. */
+export function keptTableNames(diff: MigrationDiff, resolutions: MigrationResolutionMap): Set<string> {
+  return new Set(
+    diff.tables
+      .filter((t) => t.status === "dropped")
+      .map((t) => t.name.toLowerCase())
+      .filter((name) => resolutions[`table:${name}`]?.strategy === "KEEP_IN_DB"),
+  );
+}
+
 /**
  * Generates an incremental SQL migration script from a MigrationDiff, applying the user's conflict
  * strategies and wrapping the statements in a transaction.
@@ -687,11 +779,12 @@ export function generateMigrationSql(
   }
   // Oracle DDL autocommits and has no explicit transaction-start statement. BigQuery runs no DDL inside a transaction.
 
-  // 0. Dropped Refs (Foreign Keys) of tables that stay, before anything they hold on to goes: a column that is
-  // part of a foreign key cannot be dropped first (BigQuery, MySQL, SQL Server refuse), nor a table it points at.
-  const droppedTables = new Set(diff.tables.filter((t) => t.status === "dropped").map((t) => t.name.toLowerCase()));
-  const droppedFirst = diff.refs.filter((r) => r.status === "dropped" && !droppedTables.has(r.fromTable.toLowerCase()));
-  for (const ref of droppedFirst) {
+  // 0. Dropped Refs (Foreign Keys), before anything they hold on to goes: a column that is part of a foreign key
+  // cannot be dropped first (BigQuery, MySQL, SQL Server refuse), nor a table it points at, and once its own table
+  // is gone there is nothing left to alter. A table the answers keep in the database stays as it is, its foreign
+  // keys too (Oracle refuses to touch its own internal tables' constraints: ORA-65040).
+  const keptTables = keptTableNames(diff, resolutions);
+  for (const ref of diff.refs.filter((r) => r.status === "dropped" && !keptTables.has(r.fromTable.toLowerCase()))) {
     const statement = dropForeignKeyStatement(ref, dialect);
     if (statement) statements.push(statement);
   }
@@ -726,24 +819,24 @@ export function generateMigrationSql(
     const skip = new Set(
       renamed.flatMap(({ from, to }) => [`dropped:${from.toLowerCase()}`, `added:${to.toLowerCase()}`]),
     );
+    // Dropped Indexes, before their columns: MySQL and Oracle drop an index along with its column (and then fail to
+    // drop it again), SQL Server refuses to drop a column that has one.
+    for (const idx of table.droppedIndexes) {
+      // BigQuery and ClickHouse have no secondary index to drop or create.
+      if (FLAT_SQL_DIALECTS.has(dialect)) continue;
+      const idxName = idx.name || defaultIndexName(table.name, indexColumnNames(table.before!, idx), dialect);
+      statements.push(dropIndexStatement(table.name, idxName, dialect));
+    }
+
     for (const field of table.fields) {
       if (skip.has(`${field.status}:${field.name.toLowerCase()}`)) continue;
       const fieldStmts = generateFieldAlterations(table, field, dialect, resolutions);
       statements.push(...fieldStmts);
     }
 
-    // Dropped Indexes
-    for (const idx of table.droppedIndexes) {
-      const idxName = idx.name || `idx_${table.name}_${idx.fieldIds.join("_")}`;
-      // BigQuery and ClickHouse have no secondary index to drop or create.
-      if (FLAT_SQL_DIALECTS.has(dialect)) continue;
-      if (dialect === "mysql" || dialect === "mssql") {
-        statements.push(`DROP INDEX ${q(idxName, dialect)} ON ${q(table.name, dialect)};`);
-      } else if (dialect === "oracle") {
-        statements.push(`DROP INDEX ${q(idxName, dialect)};`);
-      } else {
-        statements.push(`DROP INDEX IF EXISTS ${q(idxName, dialect)};`);
-      }
+    for (const column of newlyUniqueColumns(table)) {
+      const statement = addUniqueStatement(table.name, column, dialect);
+      if (statement) statements.push(statement);
     }
 
     // Added Indexes
@@ -755,23 +848,7 @@ export function generateMigrationSql(
     }
   }
 
-  // 4. Dropped Refs (Foreign Keys) of the tables dropped above — see `fkFallbackName` for why the fallback isn't just `fk_<fromTable>_<fromField>`.
-  // A table the answers keep in the database stays as it is, its foreign keys too (Oracle refuses to touch its own
-  // internal tables' constraints: ORA-65040).
-  const keptTables = new Set(
-    [...droppedTables].filter((name) => resolutions[`table:${name}`]?.strategy === "KEEP_IN_DB"),
-  );
-  for (const ref of diff.refs.filter(
-    (r) =>
-      r.status === "dropped" &&
-      droppedTables.has(r.fromTable.toLowerCase()) &&
-      !keptTables.has(r.fromTable.toLowerCase()),
-  )) {
-    const statement = dropForeignKeyStatement(ref, dialect);
-    if (statement) statements.push(statement);
-  }
-
-  // 5. Added Refs (Foreign Keys)
+  // 4. Added Refs (Foreign Keys)
   for (const ref of diff.refs.filter((r) => r.status === "added")) {
     const fkName = ref.name || fkFallbackName(ref.fromTable, ref.fromField, ref.toTable);
     if (dialect === "bigquery" && ref.fromTable === ref.toTable) {
