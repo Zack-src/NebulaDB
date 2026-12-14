@@ -188,3 +188,34 @@ test("BigQuery does not enforce a foreign key: orphan rows are reported, and the
   assert.equal(risk.availableStrategies[0]!.labelKey, "connections.strategy.declareKey");
   assert.equal(risk.availableStrategies[0]!.descriptionKey, "connections.strategy.declareKeyDesc");
 });
+
+test("a foreign key probe never names a column the plan has yet to add", () => {
+  const users = (...extra: Partial<Field>[]) => table("users", "users", [{ name: "id", pk: true }, ...extra]);
+  const orders = (...extra: Partial<Field>[]) => table("orders", "orders", [{ name: "id", pk: true }, ...extra]);
+  const link = (from: string, to: string): Project["refs"] => [
+    {
+      id: "r",
+      from: { tableId: "orders", fieldId: `orders.${from}` },
+      to: { tableId: "users", fieldId: `users.${to}` },
+      cardinality: "one-to-many",
+    },
+  ];
+  const probes = (before: Project, after: Project) =>
+    planRiskProbes(diffTargetAgainstLive(before, after), "postgres")
+      .filter((probe) => probe.type === "FK_VIOLATION")
+      .map((probe) => probe.sql);
+
+  // The new column is the one that refers: it holds nothing yet.
+  assert.deepEqual(
+    probes(project([users(), orders()]), project([users(), orders({ name: "user_id" })], link("user_id", "id"))),
+    [],
+  );
+  // The new column is the one referred to: whatever already refers to it is an orphan.
+  assert.deepEqual(
+    probes(
+      project([users(), orders({ name: "user_code" })]),
+      project([users({ name: "code", unique: true }), orders({ name: "user_code" })], link("user_code", "code")),
+    ),
+    ['SELECT COUNT(*) FROM "orders" f WHERE f."user_code" IS NOT NULL'],
+  );
+});

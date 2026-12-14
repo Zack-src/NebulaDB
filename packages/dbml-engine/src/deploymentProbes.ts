@@ -186,6 +186,11 @@ export function planRiskProbes(
       probes.push(...probesForModifiedTable(table, dialect));
     }
   }
+  // The columns the plan adds: the target does not have them yet, so no query may name one.
+  const addedColumn = (table: string, column: string) =>
+    diff.tables
+      .find((t) => t.name.toLowerCase() === table.toLowerCase())
+      ?.fields.find((f) => f.status === "added" && f.name.toLowerCase() === column.toLowerCase())?.after;
   for (const ref of diff.refs) {
     if (ref.status !== "added") continue;
     if (created.has(ref.fromTable.toLowerCase()) || created.has(ref.toTable.toLowerCase())) continue;
@@ -193,13 +198,22 @@ export function planRiskProbes(
     if (dialect === "sqlite" || dialect === "clickhouse" || dialect === "mongodb") continue;
     const F = q(ref.fromTable, dialect);
     const FC = q(ref.fromField, dialect);
+    // A new referencing column holds no row yet that could be an orphan.
+    if (addedColumn(ref.fromTable, ref.fromField)) continue;
+    const added = addedColumn(ref.toTable, ref.toField);
+    // A new referenced column starts empty, so every value already referring to it is an orphan. With a default it
+    // does not start empty, and there is nothing to measure before it exists.
+    if (added?.default !== undefined) continue;
+    const orphan = added
+      ? ""
+      : ` AND NOT EXISTS (SELECT 1 FROM ${q(ref.toTable, dialect)} t WHERE t.${q(ref.toField, dialect)} = f.${FC})`;
     probes.push({
       type: "FK_VIOLATION",
       tableName: ref.fromTable,
       columnName: ref.fromField,
       detail: `${ref.fromTable}.${ref.fromField} → ${ref.toTable}.${ref.toField}`,
       resolutionKey: `ref:${ref.fromTable.toLowerCase()}.${ref.fromField.toLowerCase()}->${ref.toTable.toLowerCase()}.${ref.toField.toLowerCase()}`,
-      sql: `SELECT COUNT(*) FROM ${F} f WHERE f.${FC} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${q(ref.toTable, dialect)} t WHERE t.${q(ref.toField, dialect)} = f.${FC})`,
+      sql: `SELECT COUNT(*) FROM ${F} f WHERE f.${FC} IS NOT NULL${orphan}`,
     });
   }
   return probes;
