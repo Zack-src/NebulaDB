@@ -37,7 +37,8 @@ function toSeedCell(value: unknown): string | null {
  * the first rows of a large table are still a useful start.
  */
 export async function readTableAsSeed(connection: DatabaseConnectionConfig, table: Table): Promise<SeedFromDatabase> {
-  const driver = await createDatabaseDriver(connection);
+  // One call per table, and a whole schema is taken in one go: counted like the console's reads, not like a deployment's connections.
+  const driver = await createDatabaseDriver(connection, "admin");
   try {
     const live = (await driver.introspectSchema()).tables.find(
       (candidate) => candidate.name.toLowerCase() === table.name.toLowerCase(),

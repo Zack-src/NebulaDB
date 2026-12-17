@@ -1,7 +1,7 @@
 import type { DatabaseConnectionConfig } from "@nebuladb/shared";
 import { ApiError } from "../../../shared/errors.js";
 import { reachTarget, withTunnel } from "../sshTunnel.js";
-import { takeConnectionBudget, targetKey } from "../connectionBudget.js";
+import { takeConnectionBudget, targetKey, type BudgetKind } from "../connectionBudget.js";
 import { configForActor } from "../personalCredentials.js";
 import { normalizeSecurity } from "../security.js";
 import type { DatabaseDriver, DriverConnectionConfig, TestConnectionResult } from "./interface.js";
@@ -35,11 +35,17 @@ export * from "./redis.js";
  * Also where a connection in `personal` mode gets the account of whoever is
  * asking (`configForActor`) — before the budget is spent, so someone without
  * an account is refused without touching the target.
+ *
+ * `budget` is what opening it is counted as: `admin` for the reads of an
+ * instance administrator that come in series (one per table), like the console's.
  */
-export async function createDatabaseDriver(stored: DatabaseConnectionConfig): Promise<DatabaseDriver> {
+export async function createDatabaseDriver(
+  stored: DatabaseConnectionConfig,
+  budget: Extract<BudgetKind, "connect" | "admin"> = "connect",
+): Promise<DatabaseDriver> {
   const config = await configForActor(stored);
   const key = targetKey(config);
-  takeConnectionBudget(key, "connect");
+  takeConnectionBudget(key, budget);
   return withWriteBudget(await openDriver(config), key);
 }
 

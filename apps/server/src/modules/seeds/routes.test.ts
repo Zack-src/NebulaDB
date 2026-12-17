@@ -321,3 +321,31 @@ test("seeds: a table's rows are read from a database as a seed to review — ins
     await app.close();
   }
 });
+
+// "Take the rows from the database" on a whole schema is one read per table, in quick succession.
+test("seeds: the rows of more tables than the connection budget allows are read in the same minute", async () => {
+  const { resetConnectionBudgets } = await import("../connections/connectionBudget.js");
+  resetConnectionBudgets();
+  const app = await buildApp();
+  try {
+    const admin = await userCookie(app, 1);
+    const project = (await call(app, admin, "POST", "/api/projects", { name: "Shop" })).json() as { id: string };
+    await seedCanvas(project.id);
+    const base = `/api/projects/${project.id}`;
+    const targetFile = join(mkdtempSync(join(tmpdir(), "nebuladb-seed-budget-")), "shop.sqlite");
+    const target = new Database(targetFile);
+    target.exec("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1, 'Ada');");
+    target.close();
+    const connectionId = (
+      await call(app, admin, "POST", `${base}/connections`, { name: "Shop db", engine: "sqlite", filePath: targetFile })
+    ).json().connection.id as string;
+    for (let table = 1; table <= 150; table++) {
+      const res = await call(app, admin, "POST", `${base}/seeds/t-customers/from-database`, { connectionId });
+      assert.equal(res.statusCode, 200, `read ${table}: ${res.body}`);
+    }
+  } finally {
+    resetConnectionBudgets();
+    await closeAllRooms();
+    await app.close();
+  }
+});
