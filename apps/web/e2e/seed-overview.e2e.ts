@@ -56,7 +56,15 @@ test("seeds: several tables take their rows from the database at once", { timeou
     const dialog = page.getByRole("dialog", { name: "Données par défaut" });
     await dialog.getByText("3 tables, dont 0 avec des données par défaut").waitFor();
     await dialog.getByText("Tout sélectionner").click();
+    // The first read is refused by a rate limit: it is waited out and sent again, not reported as a failure.
+    let refused = false;
+    await page.route("**/from-database", (route) => {
+      if (refused) return route.continue();
+      refused = true;
+      return route.fulfill({ status: 429, json: { code: "CONNECTION_RATE_LIMITED", error: "slow down", retryAfterSeconds: 2 } });
+    });
     await dialog.getByRole("button", { name: "Reprendre les lignes de la base (3 tables)" }).click();
+    await dialog.getByText(/reprise automatique dans \d s/).waitFor();
     await dialog.getByText("2 lignes enregistrées").waitFor();
     await dialog.getByText("1 ligne enregistrée").waitFor();
     await dialog.getByText("Table vide dans la base, rien enregistré").waitFor();
@@ -67,6 +75,29 @@ test("seeds: several tables take their rows from the database at once", { timeou
     await page.getByTestId("table-seed-badge").nth(1).waitFor();
     assert.equal(await page.getByTestId("table-seed-badge").count(), 2);
     await snap("canvas");
+
+    // Removing the initial data of several tables at once, behind an inline confirmation.
+    await summary.click();
+    // The search narrows the list, and "select all" with it.
+    const search = dialog.getByRole("searchbox", { name: "Rechercher une table…" });
+    await search.fill("zzz");
+    await dialog.getByText("Aucune table ne correspond").waitFor();
+    await search.fill("COUNTR");
+    await dialog.getByText("Tout sélectionner").click();
+    await dialog.getByRole("button", { name: "Supprimer les données par défaut (1 table)" }).waitFor();
+    await dialog.getByText("Tout sélectionner").click();
+    await search.fill("");
+    await dialog.getByText("Tout sélectionner").click();
+    await dialog.getByRole("button", { name: "Supprimer les données par défaut (2 tables)" }).click();
+    await dialog.getByRole("button", { name: "Annuler" }).click();
+    await dialog.getByText("3 tables, dont 2 avec des données par défaut").waitFor();
+    await dialog.getByRole("button", { name: "Supprimer les données par défaut (2 tables)" }).click();
+    await snap("remove-confirm");
+    await dialog.getByRole("button", { name: "Supprimer", exact: true }).click();
+    await dialog.getByText("3 tables, dont 0 avec des données par défaut").waitFor();
+    assert.equal(await dialog.getByText("Données par défaut supprimées").count(), 2);
+    await dialog.getByRole("button", { name: "Fermer" }).last().click();
+    await page.getByTestId("table-seed-badge").first().waitFor({ state: "detached" });
 
     await page.goto(env.baseUrl);
     const tile = page.getByTestId("project-tile").filter({ hasText: "Boutique" });
