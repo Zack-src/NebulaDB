@@ -1,4 +1,5 @@
 import test from "node:test";
+import pg from "pg";
 import assert from "node:assert/strict";
 import { TEST_DB_HINT } from "./testDbAvailability.js";
 import { useTestDatabase } from "../../../infrastructure/testDatabase.js";
@@ -185,5 +186,82 @@ test("PostgresDriver introspects the indexes made on their own, not the keys", a
   } finally {
     await driver.executeMigration(`DROP TABLE IF EXISTS idx_accounts`).catch(() => {});
     await driver.close();
+  }
+});
+
+// Adding a column to a schema that already has foreign keys must plan that column and nothing else: a key read
+// back wrong shows up as one to create again, or to drop.
+test("PostgresDriver reads existing foreign keys as they are", async (t) => {
+  const database = "nebuladb_test_fk_introspection";
+  const role = "nebuladb_test_fk_role";
+  const admin = new pg.Client({ ...config });
+  try {
+    await admin.connect();
+  } catch (err) {
+    t.skip(`no Postgres test container reachable at ${config.host}:${config.port} (${TEST_DB_HINT}): ${err}`);
+    return;
+  }
+  await admin.query(`DROP DATABASE IF EXISTS ${database}`);
+  await admin.query(`DROP ROLE IF EXISTS ${role}`);
+  await admin.query(`CREATE DATABASE ${database}`);
+  await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD 'fk_test'`);
+  const owner = new pg.Client({ ...config, database });
+  await owner.connect();
+
+  const read = async (as: { user: string; password: string }) => {
+    const driver = new PostgresDriver({ ...config, ...as, database });
+    try {
+      return await driver.introspectSchema();
+    } finally {
+      await driver.close();
+    }
+  };
+  const keysOf = (project: Project) =>
+    project.refs.map((ref) => `${ref.name}: ${ref.from.fieldId} -> ${ref.to.fieldId}`).sort();
+  const reset = (ddl: string) =>
+    owner.query(`DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO public; ${ddl}`);
+
+  try {
+    await t.test("two tables with a foreign key of the same name", async () => {
+      await reset(`
+        CREATE TABLE users (id int PRIMARY KEY);
+        CREATE TABLE teams (id int PRIMARY KEY);
+        CREATE TABLE orders (id int PRIMARY KEY, user_id int CONSTRAINT fk_owner REFERENCES users (id));
+        CREATE TABLE posts (id int PRIMARY KEY, team_id int CONSTRAINT fk_owner REFERENCES teams (id));`);
+      assert.deepEqual(keysOf(await read(config)), [
+        "fk_owner: orders.user_id -> users.id",
+        "fk_owner: posts.team_id -> teams.id",
+      ]);
+    });
+
+    await t.test("a composite foreign key pairs its columns by position", async () => {
+      await reset(`
+        CREATE TABLE p (a int, b int, PRIMARY KEY (a, b));
+        CREATE TABLE c (x int, y int, CONSTRAINT fk_c FOREIGN KEY (y, x) REFERENCES p (b, a));`);
+      assert.deepEqual(keysOf(await read(config)), ["fk_c: c.x -> p.a", "fk_c: c.y -> p.b"]);
+    });
+
+    await t.test("a foreign key to a table owned by another role is not planned again", async () => {
+      await reset(`
+        CREATE TABLE users (id int PRIMARY KEY);
+        GRANT SELECT, REFERENCES ON users TO ${role};
+        CREATE TABLE orders (id int PRIMARY KEY, user_id int CONSTRAINT fk_orders_user REFERENCES users (id));
+        ALTER TABLE orders OWNER TO ${role};`);
+      const live = await read({ user: role, password: "fk_test" });
+      assert.deepEqual(keysOf(live), ["fk_orders_user: orders.user_id -> users.id"]);
+
+      const target = await read(config);
+      target.tables
+        .find((table) => table.name === "orders")!
+        .fields.push({ id: "orders.note", name: "note", type: "text" });
+      const diff = diffTargetAgainstLive(live, target, "postgres");
+      assert.deepEqual(diff.refs, []);
+      assert.doesNotMatch(generateMigrationSql(diff, "postgres"), /FOREIGN KEY|DROP CONSTRAINT/);
+    });
+  } finally {
+    await owner.end();
+    await admin.query(`DROP DATABASE ${database}`);
+    await admin.query(`DROP ROLE ${role}`);
+    await admin.end();
   }
 });

@@ -110,21 +110,26 @@ export class PostgresDriver implements DatabaseDriver {
 
       const pkMap = new Set(pkRes.rows.map((r) => `${r.table_name}.${r.column_name}`));
 
-      // 4. Fetch Foreign Keys
+      // 4. Fetch Foreign Keys. From the catalog, not information_schema: there a constraint's name doesn't identify it
+      // (two tables may each have an `fk_owner`), the columns of a composite key come unpaired, and
+      // `constraint_column_usage` hides every key whose referenced table belongs to another role.
       const fkRes = await client.query(`
         SELECT
-          tc.constraint_name,
-          tc.table_name AS from_table,
-          kcu.column_name AS from_column,
-          ccu.table_name AS to_table,
-          ccu.column_name AS to_column
-        FROM information_schema.table_constraints AS tc
-        JOIN information_schema.key_column_usage AS kcu
-          ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-        JOIN information_schema.constraint_column_usage AS ccu
-          ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-        WHERE tc.constraint_type = 'FOREIGN KEY'
-          AND tc.table_schema NOT IN ('pg_catalog', 'information_schema');
+          c.conname AS constraint_name,
+          t.relname AS from_table,
+          a.attname AS from_column,
+          rt.relname AS to_table,
+          ra.attname AS to_column
+        FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        JOIN pg_class rt ON rt.oid = c.confrelid
+        CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(attnum, ref_attnum, ord)
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+        JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.ref_attnum
+        WHERE c.contype = 'f'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY t.relname, c.conname, k.ord;
       `);
 
       // 5. Fetch the indexes created on their own: a primary key and a single-column UNIQUE constraint are already read

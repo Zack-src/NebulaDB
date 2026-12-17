@@ -158,3 +158,30 @@ test("SqliteDriver introspects the indexes made on their own, not the keys", asy
     await driver.close();
   }
 });
+
+test("SqliteDriver reads a foreign key that names no column as one to the primary key", async () => {
+  const driver = new SqliteDriver({
+    id: "fk-implicit",
+    projectId: "p1",
+    name: "implicit",
+    engine: "sqlite",
+    filePath: ":memory:",
+  } as ConstructorParameters<typeof SqliteDriver>[0]);
+  try {
+    const created = await driver.executeMigration(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY);
+      CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users);
+      CREATE TABLE p (a INTEGER, b INTEGER, PRIMARY KEY (b, a));
+      CREATE TABLE c (x INTEGER, y INTEGER, FOREIGN KEY (x, y) REFERENCES p);
+    `);
+    assert.equal(created.success, true);
+    const { refs } = await driver.introspectSchema();
+    assert.deepEqual(refs.map((ref) => `${ref.from.fieldId} -> ${ref.to.fieldId}`).sort(), [
+      "c.x -> p.b",
+      "c.y -> p.a",
+      "orders.user_id -> users.id",
+    ]);
+  } finally {
+    await driver.close();
+  }
+});

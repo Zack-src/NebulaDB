@@ -134,10 +134,17 @@ export class SqliteDriver implements DatabaseDriver {
         seq: number;
         table: string;
         from: string;
-        to: string;
+        to: string | null;
       }[];
 
       for (const fk of fkInfo) {
+        // `REFERENCES users` names no column: it is the parent's primary key, column by column.
+        const to =
+          fk.to ??
+          (this.db.prepare(`PRAGMA table_info(${q(fk.table, "sqlite")})`).all() as { name: string; pk: number }[]).find(
+            (column) => column.pk === fk.seq + 1,
+          )?.name;
+        if (!to) continue;
         refs.push({
           id: `fk-${tableName}-${fk.id}-${fk.from}`,
           from: {
@@ -146,7 +153,7 @@ export class SqliteDriver implements DatabaseDriver {
           },
           to: {
             tableId: fk.table,
-            fieldId: `${fk.table}.${fk.to}`,
+            fieldId: `${fk.table}.${to}`,
           },
           cardinality: "one-to-many" as const,
         });
