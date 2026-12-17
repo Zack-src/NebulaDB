@@ -1,4 +1,5 @@
 import { getContext, setContext } from "svelte";
+import type { EnumDef } from "@nebuladb/shared";
 import type { RemoteSelector } from "@/features/collaboration/awarenessStates.svelte";
 import type { HighlightedFieldsMap } from "./highlightedFields";
 
@@ -31,6 +32,8 @@ export interface CanvasContext {
   deleteTable: (tableId: string) => void;
   /** Tables still mounted "lite" (a header, no columns) while a big schema opens — see `progressiveDetail`. */
   readonly lite: ReadonlySet<string>;
+  /** The enum a column type names, if it names one. */
+  enumFor: (type: string) => EnumDef | undefined;
   /** Brings a lite table's columns back now: the pointer is on it. */
   upgradeLite: (tableId: string) => void;
 }

@@ -1,10 +1,12 @@
 <script lang="ts" module>
-  type TooltipPos = "top" | "bottom" | "left";
+  type TooltipPos = "top" | "bottom" | "left" | "right";
 
   interface TooltipState {
     text: string;
     /** Longer free text (a column/table note) shown under `text` — left-aligned, wider box, never truncated mid-word. */
     note: string | null;
+    /** An enum and the values it can take, listed under `text`. */
+    list: { name: string; values: string[]; more: number } | null;
     rect: DOMRect;
     pos: TooltipPos;
   }
@@ -15,6 +17,15 @@
   /** Viewport margin, and the top offset that keeps the box clear of the app header. */
   const MARGIN = 8;
   const TOP_LIMIT = 34;
+  /** The box takes no pointer events, so it cannot scroll: past this many values it says how many are left. */
+  const MAX_LIST_VALUES = 25;
+
+  function listOf(el: Element): TooltipState["list"] {
+    const name = el.getAttribute("data-tooltip-enum");
+    if (!name) return null;
+    const values = el.getAttribute("data-tooltip-values")?.split("\n").filter(Boolean) ?? [];
+    return { name, values: values.slice(0, MAX_LIST_VALUES), more: Math.max(0, values.length - MAX_LIST_VALUES) };
+  }
 </script>
 
 <script lang="ts">
@@ -58,7 +69,7 @@
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0 && rect.left === 0 && rect.top === 0) return;
       const pos = (el.getAttribute("data-tooltip-pos") as TooltipPos | null) ?? "top";
-      tooltip = { text, note: el.getAttribute("data-tooltip-note") || null, rect, pos };
+      tooltip = { text, note: el.getAttribute("data-tooltip-note") || null, list: listOf(el), rect, pos };
     };
 
     const onOver = (event: Event) => {
@@ -66,7 +77,8 @@
       if (!el || el === target) return;
       clearTimer();
       target = el;
-      const delay = el.hasAttribute("data-tooltip-note") ? NOTE_SHOW_DELAY : SHOW_DELAY;
+      const rich = el.hasAttribute("data-tooltip-note") || el.hasAttribute("data-tooltip-enum");
+      const delay = rich ? NOTE_SHOW_DELAY : SHOW_DELAY;
       timer = window.setTimeout(() => show(el), delay);
     };
 
@@ -128,6 +140,11 @@
     if (pos === "left") {
       left = rect.left - MARGIN - w;
       top = rect.top + rect.height / 2 - h / 2;
+    } else if (pos === "right") {
+      left = rect.right + MARGIN;
+      // not enough room on the right -> flip to the left
+      if (left + w > window.innerWidth - MARGIN) left = rect.left - MARGIN - w;
+      top = rect.top;
     } else if (pos === "bottom") {
       left = rect.left + rect.width / 2 - w / 2;
       top = rect.bottom + MARGIN;
@@ -152,13 +169,28 @@
       use:portal
       bind:this={box}
       class={`pointer-events-none fixed left-0 top-0 z-[var(--z-tooltip)] w-max whitespace-pre-line rounded-sm border border-border-strong bg-surface-raised font-sans text-caption font-medium leading-[1.35] text-text shadow-md ${
-        tooltip.note
+        tooltip.note || tooltip.list
           ? "max-h-[70vh] max-w-[340px] overflow-hidden rounded-md px-2.5 py-2 text-left"
           : "max-w-[240px] px-2 py-[5px] text-center"
       }`}
       style="visibility: hidden"
     >
       {tooltip.text}
+      {#if tooltip.list}
+        <span class="ml-1.5 font-mono font-normal text-text-muted">{tooltip.list.name}</span>
+        <span class="my-1.5 block h-px bg-border"></span>
+        <span class="block" data-testid="tooltip-enum">
+          <span class="block font-semibold">Enum <span class="font-mono text-primary-hover">{tooltip.list.name}</span></span>
+          <ul class="m-0 mt-1 list-none space-y-0.5 p-0 pl-2.5 font-mono text-label font-normal text-primary-hover">
+            {#each tooltip.list.values as value, i (i)}
+              <li class="break-words">{value}</li>
+            {/each}
+          </ul>
+          {#if tooltip.list.more > 0}
+            <span class="mt-0.5 block pl-2.5 text-label font-normal text-text-muted">+ {tooltip.list.more}</span>
+          {/if}
+        </span>
+      {/if}
       {#if tooltip.note}
         <span class="my-1.5 block h-px bg-border"></span>
         <span class="block break-words text-label font-normal leading-[1.45] text-text-secondary">{tooltip.note}</span>

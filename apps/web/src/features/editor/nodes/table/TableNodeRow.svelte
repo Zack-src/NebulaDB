@@ -6,6 +6,7 @@
 <script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { readableNote } from "@nebuladb/dbml-engine";
+  import { getCanvasContext } from "@/features/editor/canvas/canvasContext";
   import type { Comment, Field, RefAction } from "@nebuladb/shared";
   import EditableName from "@/features/editor/nodes/shared/EditableName.svelte";
   import type { FieldRefInfo } from "@/features/editor/nodes/table/fieldRefInfo";
@@ -84,6 +85,8 @@
   } = $props();
 
   const { t } = useTranslation();
+  const canvas = getCanvasContext();
+  const enumDef = $derived(canvas.enumFor(field.type));
   // Which side of this row a dragged-over column would land on — null when
   // nothing's being dragged over it right now. Local, not lifted: only the
   // row currently under the pointer needs to know.
@@ -103,8 +106,11 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
   class={`table-node-row ${ROW_CLASS} ${rowStateClass(isLinked, isForeignKey, isSelected)} ${rowDropIndicatorClass(dropSide)}`}
-  data-tooltip={`${field.name} (${field.type})`}
+  data-tooltip={enumDef ? field.name : `${field.name} (${field.type})`}
   data-tooltip-note={readableNote(field.note)}
+  data-tooltip-pos={enumDef ? "right" : undefined}
+  data-tooltip-enum={enumDef?.name}
+  data-tooltip-values={enumDef?.values.map((value) => value.name).join("\n")}
   onclick={(event) => {
     event.stopPropagation();
     onSelect();

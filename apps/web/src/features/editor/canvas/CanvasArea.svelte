@@ -44,7 +44,8 @@
     type Connection,
   } from "@xyflow/svelte";
   import type { Awareness } from "y-protocols/awareness.js";
-  import type { DetailLevel } from "@nebuladb/shared";
+  import type { DetailLevel, EnumDef } from "@nebuladb/shared";
+  import { createEnumLookup } from "@/features/editor/nodes/table/enumLookup";
   import RemoteCursorsLayer from "@/features/collaboration/RemoteCursorsLayer.svelte";
   import type { RemoteSelector } from "@/features/collaboration/awarenessStates.svelte";
   import { useEscapeKey } from "@/hooks/escapeKey.svelte";
@@ -147,6 +148,8 @@ import type { CanvasNode } from "@/features/editor/nodes/nodeTypes";
     liteActive: boolean;
     liteSettled: boolean;
     onUpgradeLite: (tableId: string) => void;
+    /** The schema's enums: a column typed with one lists its values on hover. */
+    enums: readonly EnumDef[];
     onUpgradeAllLite: () => void;
     /** The nodes are measured and the first fit is done: the columns can start coming back. */
     onFirstFit: () => void;
@@ -190,7 +193,10 @@ import type { CanvasNode } from "@/features/editor/nodes/nodeTypes";
     zoom = quantizeZoom(flowStore.viewport.zoom);
   });
 
+  const enumLookup = $derived(createEnumLookup(props.enums));
+
   setCanvasContext({
+    enumFor: (type) => enumLookup(type),
     get highlightedFields() {
       return highlightedFields;
     },

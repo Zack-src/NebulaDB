@@ -35,6 +35,7 @@ has a dated entry for. Version 1.0.0 is the first release under the NebulaDB nam
 - A schema of more than 150 tables still opens compact, but choosing "Standard" or "Full" in the detail menu now
   applies (it used to be overridden), and is remembered for that project in this browser.
 - Enums are drawn like tables on the canvas, and renaming one or one of its values happens in place, with the same field as a table or a column.
+- Hovering a column whose type is an enum shows the values it can take, beside the table.
 - Moving a project to the trash asks for confirmation.
 
 ### Fixed — deployments and rollbacks

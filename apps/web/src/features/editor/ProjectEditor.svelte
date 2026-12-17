@@ -833,6 +833,7 @@ import { DeploymentDrawerState } from "@/features/workspace/drawerState.svelte";
               {viewMode}
               onSetViewMode={(mode) => (viewMode = mode)}
               onViewportMovingChange={setViewportMoving}
+              enums={liveProject?.enums ?? []}
               lite={detail.lite}
               liteActive={detail.active}
               liteSettled={detail.settled}
