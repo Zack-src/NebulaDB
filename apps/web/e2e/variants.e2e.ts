@@ -140,6 +140,12 @@ test(
       await sync.getByText("Le client l'a aussi modifié.").waitFor();
       await sync.getByText("1 changement sera appliqué").waitFor();
       await snap("sync");
+      // Everything can be unticked, then ticked again, in one click; the conflict keeps its own choice.
+      const selectAll = sync.getByTestId("variant-sync-select-all").getByText("Tout sélectionner");
+      await selectAll.click();
+      await sync.getByText(/^0 changements? (sera|seront) appliqués?$/).waitFor();
+      await selectAll.click();
+      await sync.getByText("1 changement sera appliqué").waitFor();
       await sync.getByRole("button", { name: "Envoyer", exact: true }).click();
       await sync
         .getByTestId("variant-sync-results")

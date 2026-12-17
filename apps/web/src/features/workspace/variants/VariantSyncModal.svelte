@@ -85,6 +85,15 @@
     decisions[variantId] = { ...(decisions[variantId] ?? {}), [key]: value };
   }
 
+  /** Ticks or unticks every change of a variant at once. Conflicts are left out: each one is a choice of its own. */
+  function chooseAll(variantId: string, changes: readonly VariantChange[], on: boolean) {
+    const value = on ? ("base" as const) : ("variant" as const);
+    decisions[variantId] = {
+      ...(decisions[variantId] ?? {}),
+      ...Object.fromEntries(changes.map((change) => [change.key, value])),
+    };
+  }
+
   const ACTION_TONE = { add: "success", update: "warning", remove: "danger" } as const;
 
   const send = useAsyncAction(async () => {
@@ -162,6 +171,20 @@
           {#if entry.plan.changes.length === 0}
             <p class="m-0 px-3 py-2 text-xs text-text-muted">{t("variants.sync.upToDate")}</p>
           {:else}
+            {@const tickable = entry.plan.changes.filter((change) => !change.conflict)}
+            {@const ticked = tickable.filter((change) => takes(entry.id, change)).length}
+            {#if tickable.length > 0}
+              <div class="border-b border-border/60 bg-surface-raised px-3 py-1.5" data-testid="variant-sync-select-all">
+                <Checkbox
+                  checked={ticked === tickable.length}
+                  indeterminate={ticked > 0 && ticked < tickable.length}
+                  disabled={send.pending}
+                  onChange={(on) => chooseAll(entry.id, tickable, on)}
+                >
+                  <span class="text-xs font-semibold">{t("variants.selectAll")}</span>
+                </Checkbox>
+              </div>
+            {/if}
             <ul class="m-0 list-none divide-y divide-border/60 p-0">
               {#each entry.plan.changes as change (change.key)}
                 <li class="flex flex-wrap items-center gap-2 px-3 py-1.5 text-xs" data-testid="variant-change">
