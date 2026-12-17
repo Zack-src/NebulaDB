@@ -3,11 +3,9 @@
 </script>
 
 <script lang="ts">
-  import InlineNameInput from "@/features/editor/nodes/table/InlineNameInput.svelte";
+  import EditableName from "@/features/editor/nodes/shared/EditableName.svelte";
   import type { NodeProps } from "@xyflow/svelte";
-  import { MAX_NAME_LENGTH } from "@nebuladb/shared";
   import type { TableGroupNodeType } from "@/features/editor/nodes/nodeTypes";
-  import { useDraftValue } from "@/hooks/draftValue.svelte";
   import { useTranslation } from "@/i18n/i18n.svelte";
 
   /**
@@ -23,11 +21,6 @@
   const { t } = useTranslation();
   const group = $derived(data.group);
   const readOnly = $derived(Boolean(data.readOnly));
-  let editing = $state(false);
-  const draft = useDraftValue(
-    () => data.group.name,
-    (next) => data.onRename(next ?? ""),
-  );
 </script>
 
 <div class="pointer-events-none relative h-full w-full">
@@ -40,39 +33,15 @@
     style:border-color="{ACCENT}80"
     style:color={ACCENT}
   >
-    {#if editing}
-      <!-- Edited in place, like a table's name: same font, same spot, no box around it. -->
-      <InlineNameInput
-        reserve={group.name}
-        class="nodrag text-caption font-bold"
-        bind:value={draft.value}
-        maxlength={MAX_NAME_LENGTH}
-        onblur={() => {
-          draft.commit();
-          editing = false;
-        }}
-        onkeydown={(event) => {
-          draft.handleKeyDown(event);
-          if (event.key === "Enter") editing = false;
-          if (event.key === "Escape") {
-            draft.setValue(group.name);
-            editing = false;
-          }
-        }}
-      />
-    {:else}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <span
-        class="text-caption font-bold"
-        style:color={ACCENT}
-        ondblclick={() => {
-          if (!readOnly) editing = true;
-        }}
-        data-tooltip={readOnly ? undefined : t("node.doubleClickToRename")}
-      >
-        {group.name} · {data.memberCount}
-      </span>
-    {/if}
+    <EditableName
+      name={group.name}
+      onRename={data.onRename}
+      canEdit={!readOnly}
+      class="text-caption font-bold"
+      data-tooltip={readOnly ? undefined : t("node.doubleClickToRename")}
+    >
+      {group.name} · {data.memberCount}
+    </EditableName>
     {#if !readOnly}
       <button
         type="button"

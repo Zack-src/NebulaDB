@@ -15,8 +15,10 @@
   import { untrack } from "svelte";
   import { Handle, Position, type NodeProps } from "@xyflow/svelte";
   import { readableNote } from "@nebuladb/dbml-engine";
-  import { estimateTableBox, MAX_NAME_LENGTH, type Field } from "@nebuladb/shared";
-  import InlineNameInput from "@/features/editor/nodes/table/InlineNameInput.svelte";
+  import { estimateTableBox, type Field } from "@nebuladb/shared";
+  import EditableName from "@/features/editor/nodes/shared/EditableName.svelte";
+  import NodeAddButton from "@/features/editor/nodes/shared/NodeAddButton.svelte";
+  import NodeHeader from "@/features/editor/nodes/shared/NodeHeader.svelte";
   import Icon from "@/components/icons/Icon.svelte";
   import {
     AlertTriangleIcon,
@@ -24,7 +26,6 @@
     DatabaseIcon,
     LockIcon,
     FileSpreadsheetIcon,
-    PlusIcon,
   } from "@/components/icons/Icons";
   import TableSettingsPopover from "@/features/editor/nodes/table/TableSettingsPopover.svelte";
   import TableNodeRow from "@/features/editor/nodes/table/TableNodeRow.svelte";
@@ -32,16 +33,11 @@
   import { scheduleNodeInternalsUpdate } from "@/features/editor/canvas/nodeInternalsBatch";
   import type { TableNodeType } from "@/features/editor/nodes/nodeTypes";
   import { useDismissablePopover } from "@/hooks/dismissablePopover.svelte";
-  import { useDraftValue } from "@/hooks/draftValue.svelte";
-  import { prefersDarkText } from "@/utils/color";
   import { useTranslation } from "@/i18n/i18n.svelte";
   import {
     DEFAULT_HEADER_COLOR,
     HEADER_ACTIONS_CLASS,
     HEADER_BTN_CLASS,
-    TABLE_ADD_BTN_CLASS,
-    TABLE_FOOTER_CLASS,
-    TABLE_HEADER_CLASS,
     TABLE_NAME_CLASS,
     TABLE_NODE_CLASS,
     TABLE_NODE_SELECTED_CLASS,
@@ -64,10 +60,6 @@
   const canvas = getCanvasContext();
   let root: HTMLDivElement | undefined = $state();
   let renaming = $state(false);
-  const nameDraft = useDraftValue(
-    () => data.table.name,
-    (next) => data.onRename(next ?? ""),
-  );
 
   let isTableHovered = $state(false);
   /**
@@ -245,11 +237,8 @@
   style:min-width={liteSize ? `calc(${liteSize.width}px * var(--canvas-font-scale))` : undefined}
   style:min-height={liteSize ? `calc(${liteSize.height}px * var(--canvas-font-scale))` : undefined}
 >
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class={TABLE_HEADER_CLASS}
-    style:background={headerColor}
-    style:color={prefersDarkText(headerColor) ? "var(--color-text-on-light)" : "#ffffff"}
+  <NodeHeader
+    color={headerColor}
     ondblclick={() => {
       if (!data.readOnly && !data.structureLocked) renaming = true;
     }}
@@ -258,36 +247,15 @@
     <Handle type="source" position={Position.Left} id="header-left-source" />
     <Handle type="target" position={Position.Right} id="header-right-target" />
     <Handle type="source" position={Position.Right} id="header-right-source" />
-    {#if renaming}
-      <InlineNameInput
-        reserve={table.name}
-        class={`nodrag ${TABLE_NAME_CLASS}`}
-        bind:value={nameDraft.value}
-        onblur={() => {
-          nameDraft.commit();
-          renaming = false;
-        }}
-        maxlength={MAX_NAME_LENGTH}
-        onkeydown={(event) => {
-          nameDraft.handleKeyDown(event);
-          if (event.key === "Enter") renaming = false;
-          if (event.key === "Escape") {
-            nameDraft.setValue(table.name);
-            renaming = false;
-          }
-        }}
-      />
-    {:else}
-      <span
-        class={TABLE_NAME_CLASS}
-        data-tooltip={table.note || data.readOnly || data.structureLocked
-          ? table.name
-          : t("table.doubleClickToRename")}
-        data-tooltip-note={readableNote(table.note)}
-      >
-        {table.name}
-      </span>
-    {/if}
+    <EditableName
+      name={table.name}
+      onRename={data.onRename}
+      canEdit={!data.readOnly && !data.structureLocked}
+      bind:editing={renaming}
+      class={TABLE_NAME_CLASS}
+      data-tooltip={table.note || data.readOnly || data.structureLocked ? table.name : t("table.doubleClickToRename")}
+      data-tooltip-note={readableNote(table.note)}
+    />
 
     {#if !lite}
     {#if lock}
@@ -407,7 +375,7 @@
     </div>
     {/if}
     {/if}
-  </div>
+  </NodeHeader>
   {#each rows as field (field.id)}
     <TableNodeRow
       {field}
@@ -433,21 +401,10 @@
     />
   {/each}
   {#if data.onAddField && table.detailLevel !== "compact" && !lite}
-    <!-- An editing affordance: left out of image and PDF exports (`canvasImageExport.ts`). -->
-    <div class={TABLE_FOOTER_CLASS} data-export-hidden>
-      <button
-        type="button"
-        class={`${TABLE_ADD_BTN_CLASS} nodrag`}
-        onclick={(event) => {
-          event.stopPropagation();
-          const count = table.fields.length + 1;
-          data.onAddField?.({ name: `field_${count}`, type: "int" });
-        }}
-        data-tooltip={t("table.addColumnTooltip")}
-      >
-        <Icon icon={PlusIcon} size={12} />
-        {t("table.addColumn")}
-      </button>
-    </div>
+    <NodeAddButton
+      label={t("table.addColumn")}
+      tooltip={t("table.addColumnTooltip")}
+      onAdd={() => data.onAddField?.({ name: `field_${table.fields.length + 1}`, type: "int" })}
+    />
   {/if}
 </div>

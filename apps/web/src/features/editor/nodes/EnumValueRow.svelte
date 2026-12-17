@@ -12,11 +12,16 @@
 </script>
 
 <script lang="ts">
-  import Input from "@/components/ui/Input.svelte";
-  import { MAX_NAME_LENGTH, type EnumValue } from "@nebuladb/shared";
+  import type { EnumValue } from "@nebuladb/shared";
+  import EditableName from "@/features/editor/nodes/shared/EditableName.svelte";
+  import {
+    ROW_ACTIONS_CLASS,
+    ROW_ACTION_BTN_CLASS,
+    ROW_CLASS,
+    ROW_NAME_CLASS,
+  } from "@/features/editor/nodes/table/tableStyles";
   import Icon from "@/components/icons/Icon.svelte";
   import { TrashIcon } from "@/components/icons/Icons";
-  import { useDraftValue } from "@/hooks/draftValue.svelte";
   import { useTranslation } from "@/i18n/i18n.svelte";
 
   let {
@@ -38,76 +43,53 @@
   } = $props();
 
   const { t } = useTranslation();
-  let editing = $state(false);
-  const draft = useDraftValue(
-    () => value.name,
-    (next) => onRename(next ?? ""),
-  );
 </script>
 
-<div class="group/row flex items-center gap-1 px-2.5 py-1 hover:bg-surface-hover/60">
-  <div class={`invisible flex shrink-0 flex-col ${readOnly ? "" : "group-hover/row:visible"}`}>
-    <button
-      type="button"
-      class={REORDER_BTN_CLASS}
-      disabled={isFirst}
-      onclick={() => onMove("up")}
-      data-tooltip={t("enum.moveUp")}
-    >
-      ▲
-    </button>
-    <button
-      type="button"
-      class={REORDER_BTN_CLASS}
-      disabled={isLast}
-      onclick={() => onMove("down")}
-      data-tooltip={t("enum.moveDown")}
-    >
-      ▼
-    </button>
-  </div>
-
-  {#if editing}
-    <Input inputSize="xs"
-      autofocus
-      class="nodrag flex-1 font-mono text-[calc(11.5px_*_var(--canvas-font-scale))]"
-      bind:value={draft.value}
-      maxlength={MAX_NAME_LENGTH}
-      onblur={() => {
-        draft.commit();
-        editing = false;
-      }}
-      onkeydown={(event) => {
-        draft.handleKeyDown(event);
-        if (event.key === "Enter") editing = false;
-        if (event.key === "Escape") {
-          draft.setValue(value.name);
-          editing = false;
-        }
-      }}
-    />
-  {:else}
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <span
-      class="flex-1 truncate font-mono text-[calc(11.5px_*_var(--canvas-font-scale))] text-text-secondary"
-      ondblclick={() => {
-        if (!readOnly) editing = true;
-      }}
-      data-tooltip={readOnly ? undefined : t("node.doubleClickToRename")}
-    >
-      {value.name}
-    </span>
+<div class={ROW_CLASS}>
+  {#if !readOnly}
+    <!-- Where a column has its drag grip. -->
+    <div class="invisible flex shrink-0 flex-col group-hover:visible focus-within:visible [@media(hover:none)]:visible">
+      <button
+        type="button"
+        class={REORDER_BTN_CLASS}
+        disabled={isFirst}
+        onclick={() => onMove("up")}
+        data-tooltip={t("enum.moveUp")}
+      >
+        ▲
+      </button>
+      <button
+        type="button"
+        class={REORDER_BTN_CLASS}
+        disabled={isLast}
+        onclick={() => onMove("down")}
+        data-tooltip={t("enum.moveDown")}
+      >
+        ▼
+      </button>
+    </div>
   {/if}
 
+  <EditableName
+    name={value.name}
+    {onRename}
+    canEdit={!readOnly}
+    isolate
+    class={ROW_NAME_CLASS}
+    data-tooltip={readOnly ? undefined : t("node.doubleClickToRename")}
+  />
+
   {#if !readOnly}
-    <button
-      type="button"
-      class="nodrag invisible shrink-0 text-text-muted transition-colors hover:text-danger group-hover/row:visible"
-      onclick={onDelete}
-      data-tooltip={t("enum.deleteValue")}
-      aria-label={t("enum.deleteValue")}
-    >
-      <Icon icon={TrashIcon} size={11} />
-    </button>
+    <div class={ROW_ACTIONS_CLASS}>
+      <button
+        type="button"
+        class={`${ROW_ACTION_BTN_CLASS} hover:!text-danger`}
+        onclick={onDelete}
+        data-tooltip={t("enum.deleteValue")}
+        aria-label={t("enum.deleteValue")}
+      >
+        <Icon icon={TrashIcon} size={11} />
+      </button>
+    </div>
   {/if}
 </div>

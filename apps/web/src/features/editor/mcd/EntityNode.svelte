@@ -1,10 +1,9 @@
 <script lang="ts">
   import { Handle, Position, type NodeProps } from "@xyflow/svelte";
-  import { prefersDarkText } from "@/utils/color";
+  import NodeHeader from "@/features/editor/nodes/shared/NodeHeader.svelte";
   import {
     DEFAULT_HEADER_COLOR,
     ROW_TYPE_CLASS,
-    TABLE_HEADER_CLASS,
     TABLE_NAME_CLASS,
     TABLE_NODE_CLASS,
   } from "@/features/editor/nodes/table/tableStyles";
@@ -30,11 +29,7 @@
 >
   <Handle type="target" position={Position.Left} style="visibility: hidden" />
   <Handle type="source" position={Position.Right} style="visibility: hidden" />
-  <div
-    class={TABLE_HEADER_CLASS}
-    style:background={headerColor}
-    style:color={prefersDarkText(headerColor) ? "var(--color-text-on-light)" : "#ffffff"}
-  >
+  <NodeHeader color={headerColor}>
     <span class={TABLE_NAME_CLASS}>{data.entity.name}</span>
     {#if data.lock}
       <span class="ml-auto"><LockBadge lock={data.lock} /></span>
@@ -47,7 +42,7 @@
         ⚠
       </span>
     {/if}
-  </div>
+  </NodeHeader>
   {#each data.entity.attributes as attr (attr.id)}
     <div class="flex h-[calc(27px_*_var(--canvas-font-scale))] items-center gap-1.5 whitespace-nowrap border-t border-border px-2.5">
       <span class="overflow-hidden text-ellipsis font-medium text-text">{attr.name}</span>

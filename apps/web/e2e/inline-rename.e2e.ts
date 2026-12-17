@@ -4,7 +4,7 @@ import type { Locator, Page } from "playwright-core";
 import { login, startE2eEnvironment } from "./harness.js";
 
 /**
- * Renaming a table or a column happens in place: opening the field changes neither the size of the
+ * Renaming a table, a column, an enum or an enum value happens in place, with the same field: opening the field changes neither the size of the
  * table nor the size of the text, and the whole name stays visible.
  */
 
@@ -71,3 +71,55 @@ test(
     }
   },
 );
+
+test("an enum is drawn with the same parts as a table, and renamed with the same field", { timeout: 60_000 }, async () => {
+  const env = await startE2eEnvironment(PORT);
+  try {
+    const page = await env.browser.newPage({ viewport: { width: 1400, height: 800 } });
+    await login(page, env.baseUrl);
+    const projectId = await page.evaluate(async () => {
+      const json = { "content-type": "application/json" };
+      const { id } = (await (await fetch("/api/projects", { method: "POST", headers: json, body: JSON.stringify({ name: "Enums" }) })).json()) as { id: string };
+      const res = await fetch(`/api/projects/${id}/import`, { method: "POST", headers: json, body: JSON.stringify({ source: "Enum status {\n  open\n  closed\n}\nTable users {\n  id int [pk]\n  state status\n}\n" }) });
+      if (!res.ok) throw new Error(await res.text());
+      return id;
+    });
+    await page.goto(`${env.baseUrl}/project/${projectId}`);
+    const node = page.locator(".svelte-flow__node-enum");
+    await node.waitFor({ timeout: 15_000 });
+    await page.keyboard.press("Escape");
+
+    const table = page.locator(".svelte-flow__node-table");
+    await table.waitFor({ timeout: 10_000 });
+    const look = (el: Locator) =>
+      el.evaluate((box) => {
+        // No named helper in here: the function is serialised into the page.
+        const header = box.firstElementChild!;
+        const styles = [header, header.nextElementSibling!].map((part) => {
+          const s = getComputedStyle(part);
+          return [s.height, s.paddingLeft, s.fontSize, s.fontWeight, s.borderTopWidth].join(" ");
+        });
+        return { radius: getComputedStyle(box).borderRadius, header: styles[0], row: styles[1] };
+      });
+    assert.deepEqual(await look(node.locator(":scope > div")), await look(table.locator(".table-node")));
+    if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/enum-and-table.png` });
+
+    for (const [what, text] of [["enum", "status"], ["enum value", "open"]]) {
+      const name = node.getByText(text, { exact: true });
+      const textBefore = await textStyle(name);
+      await name.dispatchEvent("dblclick");
+      const input = node.locator(".inline-name-input");
+      await input.waitFor({ timeout: 5_000 });
+      assert.equal(await node.locator("input").count(), 1, `${what}: no other kind of field`);
+      assert.deepEqual(await textStyle(input), textBefore, `${what}: same text size while editing`);
+      assert.equal(await input.evaluate((el) => getComputedStyle(el).borderTopWidth), "0px", `${what}: no box`);
+      if (process.env.E2E_SHOTS)
+        await page.screenshot({ path: `${process.env.E2E_SHOTS}/inline-rename-${what}.png` });
+      await input.fill(`${text}_2`);
+      await input.press("Enter");
+      await node.getByText(`${text}_2`, { exact: true }).waitFor({ timeout: 5_000 });
+    }
+  } finally {
+    await env.teardown();
+  }
+});

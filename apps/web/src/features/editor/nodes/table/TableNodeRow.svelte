@@ -6,15 +6,14 @@
 <script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { readableNote } from "@nebuladb/dbml-engine";
-  import { MAX_NAME_LENGTH, type Comment, type Field, type RefAction } from "@nebuladb/shared";
-  import InlineNameInput from "@/features/editor/nodes/table/InlineNameInput.svelte";
+  import type { Comment, Field, RefAction } from "@nebuladb/shared";
+  import EditableName from "@/features/editor/nodes/shared/EditableName.svelte";
   import type { FieldRefInfo } from "@/features/editor/nodes/table/fieldRefInfo";
   import CommentThread from "@/features/editor/comments/CommentThread.svelte";
   import Icon from "@/components/icons/Icon.svelte";
   import { AsteriskIcon, DiamondIcon, GripVerticalIcon, IncrementIcon, NoteIcon } from "@/components/icons/Icons";
   import FieldBadge from "@/features/editor/nodes/table/FieldBadge.svelte";
   import FieldEditorPopover from "@/features/editor/nodes/table/FieldEditorPopover.svelte";
-  import { useDraftValue } from "@/hooks/draftValue.svelte";
   import { useTranslation } from "@/i18n/i18n.svelte";
   import {
     KW_BADGE_CLASS,
@@ -85,11 +84,6 @@
   } = $props();
 
   const { t } = useTranslation();
-  let renaming = $state(false);
-  const nameDraft = useDraftValue(
-    () => field.name,
-    (next) => onUpdateField?.(field.id, { name: next ?? "" }),
-  );
   // Which side of this row a dragged-over column would land on — null when
   // nothing's being dragged over it right now. Local, not lifted: only the
   // row currently under the pointer needs to know.
@@ -165,39 +159,13 @@
       <Icon icon={GripVerticalIcon} size={12} />
     </span>
   {/if}
-  {#if renaming}
-    <InlineNameInput
-      reserve={field.name}
-      class={`nodrag ${ROW_NAME_CLASS}`}
-      bind:value={nameDraft.value}
-      onclick={(event) => event.stopPropagation()}
-      onblur={() => {
-        nameDraft.commit();
-        renaming = false;
-      }}
-      maxlength={MAX_NAME_LENGTH}
-      onkeydown={(event) => {
-        event.stopPropagation();
-        nameDraft.handleKeyDown(event);
-        if (event.key === "Enter") renaming = false;
-        if (event.key === "Escape") {
-          nameDraft.setValue(field.name);
-          renaming = false;
-        }
-      }}
-    />
-  {:else}
-    <span
-      class={ROW_NAME_CLASS}
-      ondblclick={(event) => {
-        if (!onUpdateField) return;
-        event.stopPropagation();
-        renaming = true;
-      }}
-    >
-      {field.name}
-    </span>
-  {/if}
+  <EditableName
+    name={field.name}
+    onRename={(name) => onUpdateField?.(field.id, { name })}
+    canEdit={Boolean(onUpdateField)}
+    isolate
+    class={ROW_NAME_CLASS}
+  />
 
   <div class={ROW_BADGES_CLASS}>
     <FieldBadge {isForeignKey} {isPk} />
