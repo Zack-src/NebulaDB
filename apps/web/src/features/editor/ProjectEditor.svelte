@@ -1,11 +1,30 @@
 <script lang="ts" module>
     /**
-     * Above this many tables, every table renders at "compact": a display override only, never
-     * written to the doc (`renderProject` is touched, `liveProject` keeps each table's real
-     * setting). "Full" means every field row plus four handles per table, which at 500 tables
-     * dominated selection-drag time. The threshold is a guess, not a measured knee.
+     * Above this many tables, every table renders at "compact" until this viewer asks for more in
+     * the detail menu: a display override only, never written to the doc (`renderProject` is
+     * touched, `liveProject` keeps each table's real setting). "Full" means every field row plus
+     * four handles per table, which at 500 tables dominated selection-drag time. The threshold is
+     * a guess, not a measured knee.
      */
   const RENDER_LOD_TABLE_THRESHOLD = 150;
+
+  /** Whether this viewer asked for columns on this project despite its size. Per browser. */
+  const detailChoiceKey = (projectId: string) => `nebuladb:large-schema-detail:${projectId}`;
+  function readDetailChoice(projectId: string): boolean {
+    try {
+      return localStorage.getItem(detailChoiceKey(projectId)) === "1";
+    } catch {
+      return false;
+    }
+  }
+  function writeDetailChoice(projectId: string, detailed: boolean): void {
+    try {
+      if (detailed) localStorage.setItem(detailChoiceKey(projectId), "1");
+      else localStorage.removeItem(detailChoiceKey(projectId));
+    } catch {
+      // Storage refused: the choice lasts until the page is left.
+    }
+  }
 
   function sameIds(a: string[], b: string[]): boolean {
     if (a.length !== b.length) return false;
@@ -490,8 +509,12 @@ import { DeploymentDrawerState } from "@/features/workspace/drawerState.svelte";
   // every recompute handed every *unchanged* table a new identity too —
   // defeating the per-table node cache's whole point.
   const compactOverrideCache = new WeakMap<Table, Table>();
+  let detailRequested = $derived(readDetailChoice(project.id));
+  const compactForced = $derived(
+    !detailRequested && (liveProject?.tables.length ?? 0) > RENDER_LOD_TABLE_THRESHOLD,
+  );
   const renderProject = $derived.by((): Project | null => {
-    if (!liveProject || liveProject.tables.length <= RENDER_LOD_TABLE_THRESHOLD) return liveProject;
+    if (!liveProject || !compactForced) return liveProject;
     return {
       ...liveProject,
       tables: liveProject.tables.map((tbl) => {
@@ -584,7 +607,8 @@ import { DeploymentDrawerState } from "@/features/workspace/drawerState.svelte";
       onLockedRelation: (table) => toast.warning(t("locks.relationLocked", { table })),
     },
   );
-  const activeDetailLevel = $derived(activeDetailLevelOf(liveProject));
+  // What is drawn, not what is stored: a big schema shows "compact" until asked otherwise.
+  const activeDetailLevel = $derived(compactForced ? "compact" : activeDetailLevelOf(liveProject));
 
   // Inert while viewing the MCD: nothing dragged there is ever written to the
   // project, so routing Ctrl+Z through the real Yjs history would either no-op
@@ -783,7 +807,11 @@ import { DeploymentDrawerState } from "@/features/workspace/drawerState.svelte";
               {palette}
               fontScale={fontScale.fontScale}
               {activeDetailLevel}
-              onSetDetailLevel={mutations.setAllDetailLevels}
+              onSetDetailLevel={(level) => {
+                detailRequested = level !== "compact";
+                writeDetailChoice(project.id, detailRequested);
+                mutations.setAllDetailLevels(level);
+              }}
               {highlightLinks}
               onHighlightLinksChange={handleHighlightLinksChange}
               {showValidationIssues}
