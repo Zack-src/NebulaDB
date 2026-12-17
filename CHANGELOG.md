@@ -19,6 +19,14 @@ has a dated entry for. Version 1.0.0 is the first release under the NebulaDB nam
 
 ## [Unreleased]
 
+### Added — initial data and the project list
+
+- The workspace bar says how many tables the schema has and how many have initial data. It opens the list of tables,
+  from which an administrator can take the rows of several tables from the database at once (the per-table read is
+  now limited to 120 calls a minute instead of 10).
+- A table with initial data stands out on the canvas: green border and a badge with its row count.
+- Moving a project to the trash asks for confirmation.
+
 ### Fixed — deployments and rollbacks
 
 - A link added on a new column is no longer checked for orphan rows before the column exists.

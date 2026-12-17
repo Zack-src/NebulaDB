@@ -3,6 +3,12 @@
 
   /** Shared empty array for a field that's on no ref's FK side — one allocation, not one per row per render. */
   const EMPTY_FIELD_REFS: FieldRefInfo[] = [];
+
+  const compactCount = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  /** A small solid pill with the row count: readable on any header colour. */
+  const SEED_BADGE_CLASS =
+    "nodrag flex h-[17px] shrink-0 items-center gap-[3px] rounded-full bg-emerald-600/90 px-[5px] text-[10px] font-semibold leading-none text-white " +
+    "transition-colors duration-100 hover:bg-emerald-600";
 </script>
 
 <script lang="ts">
@@ -233,7 +239,7 @@
   onfocusout={(event) => {
     if (!(event.relatedTarget instanceof Node && root?.contains(event.relatedTarget))) isTableHovered = false;
   }}
-  style:border-color={selected ? "var(--color-primary)" : table.style?.borderColor}
+  style:border-color={selected ? "var(--color-primary)" : (table.style?.borderColor ?? (data.seed ? "#059669" : undefined))}
   style:outline={primaryRemoteSelector ? `2px solid ${primaryRemoteSelector.color}` : undefined}
   style:outline-offset={primaryRemoteSelector ? "2px" : undefined}
   style:min-width={liteSize ? `calc(${liteSize.width}px * var(--canvas-font-scale))` : undefined}
@@ -318,7 +324,8 @@
       <!-- At rest, like the padlock: a table that brings rows with it should say so. -->
       <button
         type="button"
-        class={`${HEADER_BTN_CLASS} nodrag !opacity-100`}
+        class={SEED_BADGE_CLASS}
+        data-testid="table-seed-badge"
         onclick={(event) => {
           event.stopPropagation();
           data.onManageSeed?.();
@@ -327,7 +334,8 @@
         data-tooltip={t("seeds.nodeTooltip", { count: data.seed.rowCount })}
         aria-label={t("seeds.nodeTooltip", { count: data.seed.rowCount })}
       >
-        <Icon icon={FileSpreadsheetIcon} size={13} />
+        <Icon icon={FileSpreadsheetIcon} size={10} />
+        {compactCount.format(data.seed.rowCount)}
       </button>
     {/if}
 

@@ -55,7 +55,8 @@ async function assertSeedEditable(
   }
 }
 
-const FROM_DATABASE_LIMIT = { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } };
+// One call per table: taking the rows of a whole schema at once has to fit in the window.
+const FROM_DATABASE_LIMIT = { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } };
 const FILE_UPLOAD_LIMIT = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
 
 /** What a client may see of a seed: never the name of the file on the server, never the file itself. */

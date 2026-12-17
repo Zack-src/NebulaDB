@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { DatabaseConnectionSummary } from "@nebuladb/shared";
   import Icon from "@/components/icons/Icon.svelte";
-  import { CodeIcon, DatabaseIcon, LockIcon, SparklesIcon } from "@/components/icons/Icons";
+  import { CodeIcon, DatabaseIcon, FileSpreadsheetIcon, LockIcon, SparklesIcon } from "@/components/icons/Icons";
   import Button from "@/components/ui/Button.svelte";
   import Select from "@/components/ui/Select.svelte";
   import PersonalAccountButton from "@/features/connections/personal/PersonalAccountButton.svelte";
@@ -30,6 +30,8 @@
     onToggleDeployments,
     lockCount = 0,
     onShowLocks,
+    seedSummary = null,
+    onShowSeeds,
   }: {
     tabs: TabItem<WorkspaceTab>[];
     tab: WorkspaceTab;
@@ -46,6 +48,9 @@
     /** How many tables are locked; the button that lists them only shows when some are. */
     lockCount?: number;
     onShowLocks?: () => void;
+    /** How many tables the schema has, and how many of them have initial rows. */
+    seedSummary?: { tables: number; seeded: number } | null;
+    onShowSeeds?: () => void;
   } = $props();
 
   const { t } = useTranslation();
@@ -67,8 +72,25 @@
 <div class="flex shrink-0 items-end justify-between gap-4 border-b border-border bg-surface px-4">
   <!-- `-mb-px`: the active tab's underline sits on the bar's own border instead of doubling it. -->
   <Tabs variant="line" {tabs} activeTab={tab} onChange={onTabChange} class="-mb-px !border-b-0 pt-2.5" />
-  {#if connections.length > 0 || onToggleDeployments || (lockCount > 0 && onShowLocks)}
+  {#if connections.length > 0 || onToggleDeployments || (lockCount > 0 && onShowLocks) || seedSummary}
     <div class="flex items-center gap-2 py-1.5">
+      {#if seedSummary && onShowSeeds}
+        <Button
+          size="sm"
+          variant="ghost"
+          onclick={onShowSeeds}
+          data-tooltip={t("seeds.overview.tooltip")}
+          data-tooltip-pos="bottom"
+          data-testid="seed-summary"
+        >
+          <Icon icon={FileSpreadsheetIcon} size={13} class={seedSummary.seeded > 0 ? "text-success" : ""} />
+          {t("seeds.overview.tables", { count: seedSummary.tables })}
+          <span class="text-text-muted">·</span>
+          <span class={seedSummary.seeded > 0 ? "text-success" : "text-text-muted"}>
+            {t("seeds.overview.seeded", { count: seedSummary.seeded })}
+          </span>
+        </Button>
+      {/if}
       {#if lockCount > 0 && onShowLocks}
         <Button
           size="sm"

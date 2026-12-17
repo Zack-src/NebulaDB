@@ -99,6 +99,16 @@ import { useTranslation } from "@/i18n/i18n.svelte";
   let deleteTarget = $state.raw<ProjectSummary | null>(null);
   let deleteError = $state<string | null>(null);
   let deletePending = $state(false);
+  let trashTarget = $state.raw<ProjectSummary | null>(null);
+  /** Moving to the trash asks first; the other status changes are applied at once. */
+  function requestStatus(project: ProjectSummary, status: ProjectStatus) {
+    if (status === "trashed") trashTarget = project;
+    else onSetStatus(project, status);
+  }
+  function confirmTrash() {
+    if (trashTarget) onSetStatus(trashTarget, "trashed");
+    trashTarget = null;
+  }
   let teamsTarget = $state.raw<ProjectSummary | null>(null);
   let webhooksTarget = $state.raw<ProjectSummary | null>(null);
   let shareLinksTarget = $state.raw<ProjectSummary | null>(null);
@@ -230,7 +240,7 @@ import { useTranslation } from "@/i18n/i18n.svelte";
           label: t("projects.card.moveToTrash"),
           icon: TrashIcon,
           danger: true,
-          onSelect: () => onSetStatus(project, "trashed"),
+          onSelect: () => requestStatus(project, "trashed"),
         });
     }
     openMenu(event, project.name, entries);
@@ -503,7 +513,7 @@ import { useTranslation } from "@/i18n/i18n.svelte";
               onStartRename={() => (renamingId = project.id)}
               onCommitRename={commitRename}
               onCancelRename={() => (renamingId = null)}
-              onSetStatus={(status) => onSetStatus(project, status)}
+              onSetStatus={(status) => requestStatus(project, status)}
               onDeleteForever={() => openDeleteConfirmation(project)}
               onManageTeams={() => (teamsTarget = project)}
               onManageWebhooks={() => (webhooksTarget = project)}
@@ -527,6 +537,16 @@ import { useTranslation } from "@/i18n/i18n.svelte";
       error={deleteError}
       onConfirm={confirmDelete}
       onClose={() => (deleteTarget = null)}
+    />
+  {/if}
+  {#if trashTarget}
+    <ConfirmDialog
+      title={t("projects.trashConfirm.title", { name: trashTarget.name })}
+      message={t("projects.trashConfirm.message")}
+      danger="warning"
+      confirmLabel={t("common.delete")}
+      onCancel={() => (trashTarget = null)}
+      onConfirm={confirmTrash}
     />
   {/if}
   {#if emptyTrashOpen}

@@ -141,6 +141,7 @@ import { DeploymentDrawerState } from "@/features/workspace/drawerState.svelte";
     () => seedSchemaKey,
   );
   let seedDialogTableId = $state<string | null>(null);
+  let showSeedOverview = $state(false);
   /** Set when the dialog was opened from the console to take the database's rows. */
   let seedFromDatabase = $state(false);
   const openSeedDialog = (tableId: string) => {
@@ -668,6 +669,13 @@ import { DeploymentDrawerState } from "@/features/workspace/drawerState.svelte";
     onToggleDeployments={deployments.usable && tab === "schema" ? () => deployments.setOpen(!deployments.open) : undefined}
     lockCount={tableLocks.view.byTable.size}
     onShowLocks={() => (showLocksList = true)}
+    seedSummary={liveProject && liveProject.tables.length > 0
+      ? {
+          tables: liveProject.tables.length,
+          seeded: liveProject.tables.filter((table) => seeds.byTable.has(table.id)).length,
+        }
+      : null}
+    onShowSeeds={() => (showSeedOverview = true)}
   />
   {#each databases.drift as entry (entry.connectionId)}
     <DriftBanner
@@ -903,6 +911,8 @@ import { DeploymentDrawerState } from "@/features/workspace/drawerState.svelte";
     bind:showLocksList
     bind:lockDialogTableId
     bind:seedDialogTableId
+    bind:showSeedOverview
+    onManageSeed={openSeedDialog}
     {seedFromDatabase}
     {tableLocks}
     {seeds}

@@ -24,6 +24,8 @@
     lockDialogTableId = $bindable(),
     seedDialogTableId = $bindable(),
     seedFromDatabase,
+    showSeedOverview = $bindable(),
+    onManageSeed,
     tableLocks,
     seeds,
     databases,
@@ -44,6 +46,9 @@
     seedDialogTableId: string | null;
     /** Set when the seed dialog was opened from the console to take the database's rows. */
     seedFromDatabase: boolean;
+    showSeedOverview: boolean;
+    /** Opens one table's initial data dialog. */
+    onManageSeed: (tableId: string) => void;
     tableLocks: TableLocksState;
     seeds: SeedsState;
     databases: ProjectConnectionsState;
@@ -123,6 +128,25 @@
       canManage={tableLocks.view.canManage}
       onChanged={() => void tableLocks.refresh()}
       onClose={() => (lockDialogTableId = null)}
+    />
+  {/await}
+{/if}
+{#if showSeedOverview && liveProject}
+  {#await import("@/features/editor/seeds/SeedOverviewDialog.svelte") then { default: SeedOverviewDialog }}
+    <SeedOverviewDialog
+      projectId={project.id}
+      tables={liveProject.tables}
+      seeds={seeds.byTable}
+      editable={seedEditable}
+      database={session.isAdmin && canWrite && databases.activeConnection
+        ? { id: databases.activeConnection.id, name: databases.activeConnection.name }
+        : null}
+      onManage={(tableId) => {
+        showSeedOverview = false;
+        onManageSeed(tableId);
+      }}
+      onChanged={() => void seeds.refresh()}
+      onClose={() => (showSeedOverview = false)}
     />
   {/await}
 {/if}
