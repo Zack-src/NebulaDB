@@ -23,11 +23,24 @@ has a dated entry for. Version 1.0.0 is the first release under the NebulaDB nam
 
 - The workspace bar says how many tables the schema has and how many have initial data. It opens the list of tables,
   from which an administrator can take the rows of several tables from the database at once (the per-table read is
-  now limited to 120 calls a minute instead of 10).
+  now limited to 240 calls a minute instead of 10).
 - A table with initial data stands out on the canvas: green border and a badge with its row count.
+- From the same list, anyone who may edit the project can delete the initial data of several tables at once.
+- The list has a search field on table names; "Select all" then applies to the tables shown.
+- Sending changes to variants, or taking a variant's changes back, has a "Select all" box to tick or untick every
+  change at once (conflicts keep their own choice).
+- Taking the rows of many tables no longer stops at the 31st with "too many operations against this database": these
+  reads count against the console's per-database budget (240 a minute), and a bulk action that does reach a
+  per-minute limit waits and carries on by itself.
+- A schema of more than 150 tables still opens compact, but choosing "Standard" or "Full" in the detail menu now
+  applies (it used to be overridden), and is remembered for that project in this browser.
 - Moving a project to the trash asks for confirmation.
 
 ### Fixed — deployments and rollbacks
+
+- Foreign keys already in the database are read back correctly, so a deployment that only adds a column no longer tries
+  to create or drop them. On PostgreSQL this concerned keys to a table owned by another role, keys sharing their name
+  with a key of another table, and composite keys; on SQLite, keys declared without a column (`REFERENCES users`).
 
 - A link added on a new column is no longer checked for orphan rows before the column exists.
 - Dropping a table that carries a foreign key, or one that another dropped table points at, no longer fails.
