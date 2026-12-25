@@ -24,12 +24,12 @@
     "node": ">=22 <26"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@nebuladb/dbml-engine": "*",
     "@nebuladb/shared": "*",
     "zod": "^4.6.7"
